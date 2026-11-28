@@ -159,12 +159,15 @@ func analyze(ctx context.Context, in Input, model Model) Result {
 	if model == nil {
 		reason = "可在「数据与模型设置」配置 API 模型与密钥，或选用已登录的本地 CLI"
 	} else {
-		total, stop := context.WithTimeout(ctx, 150*time.Second)
-		defer stop()
-		timeout := 35 * time.Second
-		if _, local := model.(CLIModel); local {
+		timeout, totalTimeout := 35*time.Second, 150*time.Second
+		if cli, local := model.(CLIModel); local {
 			timeout = 90 * time.Second
+			if cli.Tool == "agy" {
+				timeout, totalTimeout = 4*time.Minute, 5*time.Minute
+			}
 		}
+		total, stop := context.WithTimeout(ctx, totalTimeout)
+		defer stop()
 		for attempt := 0; attempt < 3; attempt++ {
 			request, cancel := context.WithTimeout(total, timeout)
 			body, err := model.Complete(request, in, reason)

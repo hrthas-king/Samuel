@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import SwiftUI
 
@@ -26,6 +27,7 @@ struct SentinelReport: Decodable {
     }
     let asOfDate, strategyStyle, confidence, analysisMode: String
     let marketTemperature: Int
+    let quantBaseScore: Int?
     let spxCloseDate, ndxCloseDate: String?
     let temperatureDeltaVsPrev: Int?
     let coverageRatio, suggestedDcaMultiplier: Double
@@ -38,6 +40,16 @@ struct SentinelReport: Decodable {
     let riskDataWarning: String?
     let keyDrivers, guardrailLog, upcomingEventRisks, invalidationTriggers, missingDataWarnings: [String]
 
+    private static let modelFailurePrefix = "LLM 已降级为纯量化报告："
+    var usedAI: Bool { analysisMode == "llm" }
+    var modelFailure: String? {
+        missingDataWarnings.first { $0.hasPrefix(Self.modelFailurePrefix) }
+            .map { String($0.dropFirst(Self.modelFailurePrefix.count)) }
+    }
+    var dataWarnings: [String] {
+        missingDataWarnings.filter { !$0.hasPrefix(Self.modelFailurePrefix) }
+    }
+
     static func decode(_ data: Data) throws -> Self {
         let decoder = JSONDecoder()
         decoder.keyDecodingStrategy = .convertFromSnakeCase
@@ -45,21 +57,30 @@ struct SentinelReport: Decodable {
     }
 }
 
+@MainActor
 enum SentinelHelper {
-    // Both pipes drain independently of the main actor and of one another.
-    static func output(_ args: [String], input: Data? = nil, onProcess: (@Sendable (Process?) -> Void)? = nil) async throws -> Data {
-        try await Task.detached(priority: .userInitiated) {
-            let process = Process()
-            let output = Pipe(), diagnostics = Pipe()
-            process.executableURL = SamuelHelper.url
-            process.arguments = ["sentinel"] + args
-            let incoming = input == nil ? nil : Pipe()
-            process.standardInput = incoming?.fileHandleForReading ?? FileHandle.nullDevice
-            process.standardOutput = output
-            process.standardError = diagnostics
-            try process.run()
-            onProcess?(process)
-            defer { onProcess?(nil) }
+    static func output(_ args: [String], input: Data? = nil, onProcess: ((Process) -> Void)? = nil) async throws -> Data {
+        try Task.checkCancellation()
+        let process = Process()
+        let output = Pipe(), diagnostics = Pipe()
+        process.executableURL = SamuelHelper.url
+        process.arguments = ["sentinel"] + args
+        let incoming = input == nil ? nil : Pipe()
+        process.standardInput = incoming?.fileHandleForReading ?? FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = diagnostics
+        // Buffer the exit status even if the helper exits before both pipes finish draining.
+        let exit = AsyncStream<Int32>(bufferingPolicy: .bufferingNewest(1)) { completion in
+            process.terminationHandler = { child in
+                completion.yield(child.terminationStatus)
+                completion.finish()
+            }
+        }
+        try process.run()
+        onProcess?(process)
+
+        // Both pipes drain independently of the main actor and of one another.
+        return try await Task.detached(priority: .userInitiated) {
             let errors = Task.detached { diagnostics.fileHandleForReading.readDataToEndOfFile() }
             if let incoming, let input {
                 do { try incoming.fileHandleForWriting.write(contentsOf: input) }
@@ -68,11 +89,12 @@ enum SentinelHelper {
             }
             let data = output.fileHandleForReading.readDataToEndOfFile()
             let log = await errors.value
-            process.waitUntilExit()
-            if process.terminationStatus != 0 {
+            var exitStatus = exit.makeAsyncIterator()
+            guard let status = await exitStatus.next() else { throw CancellationError() }
+            if status != 0 {
                 let message = String(decoding: log, as: UTF8.self)
-                throw NSError(domain: "SamuelData", code: Int(process.terminationStatus),
-                              userInfo: [NSLocalizedDescriptionKey: message.isEmpty ? "SamuelData exited (\(process.terminationStatus))" : message])
+                throw NSError(domain: "SamuelData", code: Int(status),
+                              userInfo: [NSLocalizedDescriptionKey: message.isEmpty ? "SamuelData exited (\(status))" : message])
             }
             return data
         }.value
@@ -81,23 +103,36 @@ enum SentinelHelper {
 
 @MainActor
 final class SentinelStore: ObservableObject {
+    enum Operation { case daily, ai, calibration }
+    enum Failure { case modelNotConfigured, terminalUnavailable, helper(String) }
+
     @Published var style = "left_dca"
     @Published var force = false
-    @Published private(set) var busy = false
+    @Published private(set) var operation: Operation?
+    @Published private(set) var cancelling = false
     @Published private(set) var report: SentinelReport?
     @Published private(set) var calibration = ""
-    @Published private(set) var failure = ""
+    @Published private(set) var failure: Failure?
+    @Published private(set) var aiModel: String?
+    @Published private(set) var cliTrace: SentinelCLITrace?
+
+    var busy: Bool { operation != nil }
 
     private var loadedStyle: String?
+    private var loadingLatest: Task<Void, Never>?
+    private var runningTask: Task<Void, Never>?
     private var runningProcess: Process?
 
     func loadLatest() {
         guard !busy, loadedStyle != style else { return }
         let target = style
-        Task {
+        loadingLatest?.cancel()
+        loadingLatest = Task {
             guard let data = try? await SentinelHelper.output(["latest", "--style", target, "--json"]) else { return }
-            guard target == style, !busy else { return }
+            guard !Task.isCancelled, target == style, !busy else { return }
             loadedStyle = target
+            aiModel = nil
+            failure = nil
             let trimmed = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty {
                 if report?.strategyStyle != target { report = nil }
@@ -110,21 +145,50 @@ final class SentinelStore: ObservableObject {
         }
     }
 
-    func start(calibrate: Bool, refresh: Bool = false) {
+    func start(_ operation: Operation, refresh: Bool = false) {
         guard !busy else { return }
-        busy = true
-        failure = ""
+        loadingLatest?.cancel()
+        cliTrace?.discard()
+        cliTrace = nil
+        self.operation = operation
+        failure = nil
+        let previousModel = aiModel
+        aiModel = nil
         let target = style
-        var args = calibrate ? ["calibrate"] : ["run", "--style", target, "--json"]
+        var args = operation == .calibration ? ["calibrate"] : ["run", "--style", target, "--json"]
         if force || refresh { args.append("--force-refresh") }
-        Task { [weak self] in
+        runningTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.busy = false }
-            do {
-                let data = try await SentinelHelper.output(args) { [weak self] proc in
-                    DispatchQueue.main.async { self?.runningProcess = proc }
+            var traceEnd: String?
+            defer {
+                if Task.isCancelled {
+                    self.aiModel = previousModel
+                    traceEnd = "研判已取消 / Analysis canceled"
                 }
-                if calibrate {
+                self.cliTrace?.finish(traceEnd)
+                self.runningTask = nil
+                self.operation = nil
+                self.cancelling = false
+            }
+            do {
+                if operation != .calibration {
+                    let settings = try await self.runHelper(["settings", "get"])
+                    let preferences = try JSONDecoder().decode(SentinelSettingsView.Values.self, from: settings)
+                    if operation == .ai {
+                        guard let model = preferences.modelLabel else {
+                            self.failure = .modelNotConfigured
+                            return
+                        }
+                        self.aiModel = model
+                    }
+                    if preferences.backend != "api", let label = preferences.modelLabel,
+                       let trace = try? SentinelCLITrace(label: label) {
+                        self.cliTrace = trace
+                        args.append(contentsOf: ["--progress-file", trace.output.path])
+                    }
+                }
+                let data = try await self.runHelper(args)
+                if operation == .calibration {
                     self.calibration = String(decoding: data, as: UTF8.self)
                     self.report = nil
                     self.loadedStyle = nil
@@ -133,13 +197,49 @@ final class SentinelStore: ObservableObject {
                     self.calibration = ""
                     self.loadedStyle = target
                 }
-            } catch { self.failure = error.localizedDescription }
+            } catch {
+                if !Task.isCancelled {
+                    traceEnd = "研判未完成，请查看 Samuel / Analysis did not finish"
+                    self.failure = .helper(error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+            }
         }
     }
 
+    private func runHelper(_ args: [String]) async throws -> Data {
+        defer { runningProcess = nil }
+        let data = try await SentinelHelper.output(args) { self.runningProcess = $0 }
+        try Task.checkCancellation()
+        return data
+    }
+
     func stop() {
+        guard let runningTask, !cancelling else { return }
+        cancelling = true
+        runningTask.cancel()
         if let proc = runningProcess, proc.isRunning { proc.terminate() }
-        runningProcess = nil
+    }
+
+    func openCLI() {
+        guard let command = cliTrace?.command else { return }
+        let workspace = NSWorkspace.shared
+        guard let terminal = workspace.urlForApplication(withBundleIdentifier: "com.apple.Terminal") else {
+            failure = .terminalUnavailable
+            return
+        }
+        workspace.open([command], withApplicationAt: terminal, configuration: .init()) { [weak self] _, error in
+            guard error != nil else { return }
+            Task { @MainActor [weak self] in
+                guard self?.cliTrace?.command == command else { return }
+                self?.failure = .terminalUnavailable
+            }
+        }
+    }
+
+    func shutdown() {
+        stop()
+        cliTrace?.discard()
+        cliTrace = nil
     }
 }
 
@@ -160,6 +260,13 @@ struct SentinelView: View {
                     .accessibilityLabel(tr("返回行情", "Back to quotes"))
                 Text(tr("美股宏观情绪与择时", "US Market Macro Sentinel")).font(.headline)
                 Spacer()
+                Button { store.start(.ai) } label: {
+                    Label(tr("AI 分析与计算", "AI Analysis"), systemImage: "sparkles")
+                }
+                .controlSize(.small)
+                .help(tr("使用已配置的模型分析宏观数据并重算风险温度", "Analyze macro data with your configured model and recalculate risk temperature"))
+                .accessibilityIdentifier("sentinel.aiAnalysis")
+                .disabled(store.busy)
                 Button(action: openSettings) { Image(systemName: "gearshape") }
                     .help(tr("数据与模型设置", "Data and model settings")).disabled(store.busy)
             }
@@ -169,26 +276,49 @@ struct SentinelView: View {
             }
             .pickerStyle(.segmented).disabled(store.busy)
             HStack {
-                Button(tr("运行今日研判", "Run analysis")) { store.start(calibrate: false) }
+                Button(tr("运行今日研判", "Run analysis")) { store.start(.daily) }
                     .buttonStyle(.borderedProminent)
-                Button(tr("回填与胜率", "Calibrate")) { store.start(calibrate: true) }
+                Button(tr("回填与胜率", "Calibrate")) { store.start(.calibration) }
                 Toggle(tr("强制刷新", "Force refresh"), isOn: $store.force).toggleStyle(.checkbox)
-                if store.busy { ProgressView().controlSize(.small) }
             }
             .disabled(store.busy)
+            if store.busy || store.cliTrace != nil {
+                HStack(spacing: 8) {
+                    if let operation = store.operation {
+                        ProgressView().controlSize(.small)
+                        Text(store.cancelling ? tr("正在取消…", "Canceling…") : progressText(operation))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength: 0)
+                    if store.cliTrace != nil {
+                        Button(tr("打开 CLI", "Open CLI"), action: store.openCLI)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .accessibilityIdentifier("sentinel.openCLI")
+                    }
+                    if store.busy {
+                        Button(tr("取消更新或者分析", "Cancel update or analysis"), action: store.stop)
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .disabled(store.cancelling)
+                            .accessibilityIdentifier("sentinel.cancelOperation")
+                    }
+                }
+            }
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
                     if store.busy && store.report != nil {
-                        Text(tr("正在更新行情与消息面研判，以下先显示最近一次结果…", "Refreshing market data and analysis; showing the latest saved report…"))
+                        Text(tr("下方是上次结果", "Showing the previous result"))
                             .font(.caption).foregroundStyle(.secondary)
                     }
-                    if !store.failure.isEmpty { Text(store.failure).foregroundStyle(.red) }
+                    if let failure = store.failure { showFailure(failure) }
                     if !store.calibration.isEmpty { Text(store.calibration).monospacedDigit() }
                     if let r = store.report { details(r) }
-                    if store.report == nil && store.calibration.isEmpty && store.failure.isEmpty {
-                        Text(store.busy ? tr("正在读取行情与宏观数据…", "Reading market and economic data…")
-                                        : tr("选择策略后运行，查看风险温度、定投倍率及其依据。", "Run a strategy to see the risk temperature, DCA multiplier and supporting data."))
+                    if store.report == nil && store.calibration.isEmpty && store.failure == nil && !store.busy {
+                        Text(tr("选择策略后运行，查看风险温度、定投倍率及其依据。", "Run a strategy to see the risk temperature, DCA multiplier and supporting data."))
                             .foregroundStyle(.secondary)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).textSelection(.enabled)
@@ -198,7 +328,35 @@ struct SentinelView: View {
         .onAppear { store.loadLatest() }
         .onChange(of: store.style) { _ in store.loadLatest() }
         .onChange(of: settingsRevision) { _ in
-            if store.report != nil && !store.busy { store.start(calibrate: false, refresh: true) }
+            if store.report != nil && !store.busy { store.start(.daily, refresh: true) }
+        }
+    }
+
+    private func progressText(_ operation: SentinelStore.Operation) -> String {
+        switch operation {
+        case .ai:
+            if let model = store.aiModel {
+                return tr("正在读取宏观数据并调用 \(model)…", "Reading macro data and calling \(model)…")
+            }
+            return tr("正在读取 AI 模型设置…", "Reading AI model settings…")
+        case .daily:
+            return tr("正在更新行情与宏观研判…", "Refreshing market data and analysis…")
+        case .calibration:
+            return tr("正在回填信号与计算胜率…", "Updating historical signals and win rates…")
+        }
+    }
+
+    @ViewBuilder private func showFailure(_ failure: SentinelStore.Failure) -> some View {
+        switch failure {
+        case .modelNotConfigured:
+            Label(tr("请先配置 CLI 或 API 模型。", "Configure a CLI or API model first."), systemImage: "exclamationmark.circle")
+                .foregroundStyle(.orange)
+            Button(tr("数据与模型设置", "Data and model settings"), action: openSettings)
+        case .terminalUnavailable:
+            Label(tr("无法打开终端查看 CLI 进度。", "Could not open Terminal for CLI progress."), systemImage: "exclamationmark.circle")
+                .foregroundStyle(.orange)
+        case .helper(let message):
+            Label(message, systemImage: "exclamationmark.circle").foregroundStyle(.red)
         }
     }
 
@@ -212,6 +370,7 @@ struct SentinelView: View {
         }
         ProgressView(value: Double(r.marketTemperature), total: 100)
             .accessibilityLabel(tr("风险温度", "Risk temperature"))
+        analysisStatus(r)
         if r.riskDataThrottleApplied == true, let warning = r.riskDataWarning {
             Label(tr(warning, r.creditDataMissing == true
                      ? "High-yield credit spreads are missing. Recession risk is unknown. Extra DCA is paused."
@@ -240,7 +399,7 @@ struct SentinelView: View {
             Text("\(tr("收盘日期", "Closing dates")) · SPX \(r.spxCloseDate ?? "—") · NDX \(r.ndxCloseDate ?? "—")")
                 .font(.caption).foregroundStyle(.secondary)
         }
-        Text("\(r.confidence) · \(String(format: "%.0f%%", r.coverageRatio * 100)) \(tr("指标覆盖", "coverage")) · \(r.analysisMode)")
+        Text("\(r.confidence) · \(String(format: "%.0f%%", r.coverageRatio * 100)) \(tr("指标覆盖", "coverage"))")
             .font(.caption).foregroundStyle(.secondary)
         Divider()
         dimension(tr("恐慌与广度", "Panic and breadth"), r.dimensionBreakdown.panicAndBreadth)
@@ -274,13 +433,37 @@ struct SentinelView: View {
         section(tr("事件风险", "Event risks"), r.upcomingEventRisks)
         section(tr("关键事实", "Key drivers"), r.keyDrivers)
         section(tr("失效条件", "Invalidation triggers"), r.invalidationTriggers)
-        section(tr("缺失数据", "Missing data"), r.missingDataWarnings)
-        if !r.missingDataWarnings.isEmpty {
+        section(tr("缺失数据", "Missing data"), r.dataWarnings)
+        if !r.dataWarnings.isEmpty {
             HStack {
                 Button(tr("数据与模型设置", "Data and model settings"), action: openSettings)
-                Button(tr("重新获取数据", "Refresh sources")) { store.start(calibrate: false, refresh: true) }
+                Button(tr("重新获取数据", "Refresh sources")) { store.start(.daily, refresh: true) }
             }.disabled(store.busy)
         }
+    }
+
+    private func analysisStatus(_ report: SentinelReport) -> some View {
+        let backend = !store.busy && store.failure == nil ? store.aiModel : nil
+        let status = report.usedAI ? tr("AI 分析完成", "AI analysis complete")
+                                   : tr("AI 未完成 · 量化结果", "AI unavailable · Quant result")
+        return VStack(alignment: .leading, spacing: 4) {
+            Label(status + (backend.map { " · " + $0 } ?? ""),
+                  systemImage: report.usedAI ? "checkmark.circle.fill" : "exclamationmark.circle")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(report.usedAI ? Color.accentColor : .orange)
+            if let base = report.quantBaseScore {
+                let adjustment = String(format: "%+.2f", report.dimensionBreakdown.newsAndCatalysts.adjustment)
+                Text(tr("基础分 \(base) · 消息面 \(adjustment) · 风险温度 \(report.marketTemperature)",
+                        "Base \(base) · News \(adjustment) · Risk temperature \(report.marketTemperature)"))
+                    .font(.caption.monospacedDigit())
+            }
+            if !report.usedAI, let reason = report.modelFailure {
+                Text(reason).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+        .background((report.usedAI ? Color.accentColor : .orange).opacity(0.09), in: RoundedRectangle(cornerRadius: 6))
     }
 
     private func fearReadings(_ indices: SentinelReport.FearIndices) -> some View {

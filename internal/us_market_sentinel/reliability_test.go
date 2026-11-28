@@ -256,14 +256,22 @@ if [ "${1:-}" = "models" ]; then
   printf 'gemini-3.8-flash-high\tGemini 3.8 Flash (High)\nopencode/deepseek-v4.1-flash-free\n'
   exit 0
 fi
+if [ "${1:-}" = "debug" ] && [ "${2:-}" = "models" ]; then
+  cat "$SAMUEL_MOCK_CLI_DIR/codex_catalog"
+  exit 0
+fi
 cat > "$SAMUEL_MOCK_CLI_DIR/prompt"
 printf '%s\n' "$@" > "$SAMUEL_MOCK_CLI_DIR/args"
 if [ "$1" = "exec" ]; then
+  echo '{"type":"turn.started"}'
+  echo '{"type":"item.completed","item":{"type":"reasoning","text":"Codex progress"}}'
   while [ "$1" != "--output-last-message" ]; do shift; done
   cp "$SAMUEL_MOCK_CLI_DIR/reply" "$2"
   echo "Codex progress is not part of the answer"
 elif [ "$1" = "run" ]; then
   echo '{"type":"step_start"}'
+  printf '%s\n' '{"type":"reasoning","part":{"type":"reasoning","text":"OpenCode progress\u001b[2J"}}'
+  echo '{"type":"tool_use","part":{"type":"tool","text":"private tool data"}}'
   printf '{"type":"text","part":{"type":"text","text":'
   cat "$SAMUEL_MOCK_CLI_DIR/reply_json_string"
   printf '}}\n'
@@ -271,9 +279,16 @@ elif [ "$1" = "run" ]; then
 elif [ "$1" = "--input-format" ]; then
   echo '{"event":"init","conversation_id":"mock"}'
   echo '{"event":"step_update","step_update":{"state":"ACTIVE"}}'
+  echo '{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"private response"}}'
   printf '{"event":"result","result":{"status":"SUCCESS","response":'
   cat "$SAMUEL_MOCK_CLI_DIR/reply_json_string"
   printf '}}\n'
+elif [ "$1" = "-p" ] && grep -qx stream-json "$SAMUEL_MOCK_CLI_DIR/args"; then
+  echo '{"type":"system","subtype":"init"}'
+  echo '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"Claude progress"},{"type":"redacted_thinking","thinking":"private block"}]}}'
+  printf '{"type":"result","subtype":"success","result":'
+  cat "$SAMUEL_MOCK_CLI_DIR/reply_json_string"
+  printf '}\n'
 else
   cat "$SAMUEL_MOCK_CLI_DIR/reply"
 fi
@@ -296,6 +311,21 @@ fi
 	if len(models) != 2 || models[0].ID != "gemini-3.8-flash-high" || models[0].Label != "Gemini 3.8 Flash (High)" || models[1].ID != "opencode/deepseek-v4.1-flash-free" {
 		t.Fatal("model list parsing", models)
 	}
+	t.Run("Codex catalog", func(t *testing.T) {
+		catalog := `{"models":[
+			{"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list","base_instructions":"` +
+			strings.Repeat("x", 200<<10) + `"},
+			{"slug":"gpt-6.2-astra","display_name":"GPT-6.2-Astra","visibility":"list"},
+			{"slug":"internal-model","visibility":"hide"}]}`
+		if err := os.WriteFile(filepath.Join(dir, "codex_catalog"), []byte(catalog), 0600); err != nil {
+			t.Fatal(err)
+		}
+		got := listCLIModels(context.Background(), "codex", path)
+		want := []CLIModelOption{{ID: "gpt-6.2-sol", Label: "GPT-6.2-Sol"}, {ID: "gpt-6.2-astra", Label: "GPT-6.2-Astra"}}
+		if !slices.Equal(got, want) {
+			t.Fatalf("Codex model choices = %v, want %v", got, want)
+		}
+	})
 	for _, tc := range []struct {
 		tool, model, wantArg string
 	}{
@@ -335,6 +365,9 @@ fi
 		if strings.Contains(argText, "news_and_fed_headlines_48h") || !strings.Contains(argText, tc.wantArg) {
 			t.Fatal("unexpected argv", tc.tool, argText)
 		}
+		if tc.tool == "codex" && !strings.Contains(argText, "\nmodel_reasoning_effort=\"low\"\n") {
+			t.Fatal("Codex report must override the interactive reasoning effort", argText)
+		}
 		if tc.tool == "agy" && strings.Contains(argText, "--effort") {
 			t.Fatal("explicit agy model should not be overridden by --effort low", argText)
 		}
@@ -354,6 +387,28 @@ fi
 			t.Fatal("fenced CLI reply", tool, out)
 		}
 	}
+	t.Run("live progress", func(t *testing.T) {
+		for _, tc := range []struct{ tool, visible, flag string }{
+			{"opencode", "OpenCode progress", "--thinking"},
+			{"codex", "Codex progress", "--json"},
+			{"agy", "Model response started", "--input-format"},
+			{"claude", "Claude progress", "stream-json"},
+		} {
+			var log bytes.Buffer
+			model := CLIModel{Tool: tc.tool, Path: path, progress: &cliProgress{output: &log}}
+			result := analyze(context.Background(), in, model)
+			args, _ := os.ReadFile(filepath.Join(dir, "args"))
+			if result.Mode != "llm" || !strings.Contains(log.String(), tc.visible) || !strings.Contains(string(args), tc.flag) {
+				t.Fatalf("%s lost its report or progress: %q", tc.tool, log.String())
+			}
+			if tc.tool == "codex" && !strings.Contains(string(args), `model_reasoning_summary="auto"`) {
+				t.Fatal("Codex did not request a reasoning summary")
+			}
+			if strings.Contains(log.String(), "private") || strings.ContainsRune(log.String(), '\x1b') {
+				t.Fatalf("%s leaked an unselected field or terminal control: %q", tc.tool, log.String())
+			}
+		}
+	})
 	if err := os.WriteFile(path, []byte("#!/bin/sh\nsleep 20\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -365,5 +420,23 @@ fi
 	}
 	if o := analyze(context.Background(), in, CLIModel{Tool: "codex", Path: filepath.Join(dir, "missing")}); o.Mode != "quant_only" || !o.DataThrottle {
 		t.Fatal("CLI failure bypassed fallback", o)
+	}
+}
+
+func TestAgyKeepsResultWhenProcessLingers(t *testing.T) {
+	const script = `#!/bin/sh
+cat >/dev/null
+echo '{"event":"result","result":{"status":"SUCCESS","response":"{}"}}'
+sleep 20
+`
+	path := filepath.Join(t.TempDir(), "mock-agy")
+	if err := os.WriteFile(path, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	got, err := (CLIModel{Tool: "agy", Path: path}).Complete(ctx, scenario(0), "")
+	if err != nil || string(got) != "{}" || ctx.Err() != nil {
+		t.Fatalf("completed Antigravity response = %q, %v", got, err)
 	}
 }

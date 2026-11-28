@@ -109,7 +109,7 @@ func runToday(ctx context.Context, f Fetcher, style string, model Model) (Result
 	return out, store.save(in, out)
 }
 
-const usage = "SamuelData sentinel run [--style left_dca|right_confirm] [--force-refresh] [--json]\nSamuelData sentinel latest [--style left_dca|right_confirm] [--json]\nSamuelData sentinel calibrate [--force-refresh] [--json]\nSamuelData sentinel settings get|set\nSamuelData sentinel models <agy|opencode|codex|claude> [path]"
+const usage = "SamuelData sentinel run [--style left_dca|right_confirm] [--force-refresh] [--json] [--progress-file path]\nSamuelData sentinel latest [--style left_dca|right_confirm] [--json]\nSamuelData sentinel calibrate [--force-refresh] [--json]\nSamuelData sentinel settings get|set\nSamuelData sentinel models <agy|opencode|codex|claude> [path]"
 
 func Command(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
@@ -135,6 +135,10 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 	flags.SetOutput(stderr)
 	useJSON := flags.Bool("json", false, "输出 JSON")
 	force := flags.Bool("force-refresh", false, "重新获取数据")
+	var progressPath string
+	if op == "run" {
+		flags.StringVar(&progressPath, "progress-file", "", "追加 CLI 研判进度到文件")
+	}
 	style := env["SAMUEL_SENTINEL_STYLE"]
 	if style == "" {
 		style = Left
@@ -185,9 +189,27 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return err
 	}
 	model := configuredModel(client, env)
+	var progress *cliProgress
+	if cli, ok := model.(CLIModel); ok && progressPath != "" {
+		file, err := os.OpenFile(progressPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
+		if err != nil {
+			return fmt.Errorf("无法打开 CLI 进度文件: %w", err)
+		}
+		defer file.Close()
+		progress = &cliProgress{output: file}
+		cli.progress = progress
+		model = cli
+	}
 	r, saveErr := runToday(ctx, f, style, model)
 	if r.Signal == "" {
 		return saveErr
+	}
+	if saveErr == nil {
+		if r.Mode == "llm" {
+			progress.line("AI 研判完成，报告已保存 / AI report saved")
+		} else {
+			progress.line("AI 未完成，已保存量化结果 / Quantitative result saved")
+		}
 	}
 	for _, change := range r.Guards {
 		fmt.Fprintln(stderr, change)

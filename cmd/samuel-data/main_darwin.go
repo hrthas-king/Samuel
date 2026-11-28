@@ -24,7 +24,7 @@ import (
 	"github.com/hrthas-king/Samuel/internal/watchlist"
 )
 
-var version = "1.3.2"
+var version = "1.3.3"
 
 type command struct {
 	Action string `json:"action"`

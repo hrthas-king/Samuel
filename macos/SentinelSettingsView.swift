@@ -9,6 +9,19 @@ struct SentinelSettingsView: View {
         var codexPath = "", codexModel = ""
         var claudePath = "", claudeModel = ""
         var hasFREDKey = false, hasAPIKey = false, environmentOverrides = false
+
+        var modelLabel: String? {
+            let name: String, id: String
+            switch backend {
+            case "agy": (name, id) = ("Antigravity CLI", agyModel)
+            case "opencode": (name, id) = ("OpenCode CLI", opencodeModel)
+            case "codex": (name, id) = ("Codex CLI", codexModel)
+            case "claude": (name, id) = ("Claude CLI", claudeModel)
+            case "api" where hasAPIKey && !model.isEmpty: (name, id) = ("API", model)
+            default: return nil
+            }
+            return id.isEmpty ? name : "\(name) · \(id)"
+        }
     }
     struct ModelOption: Decodable, Identifiable {
         let id: String
@@ -66,12 +79,12 @@ struct SentinelSettingsView: View {
                                 ProgressView().controlSize(.mini)
                             }
                             let options = cliModelOptions
-                            if !options.isEmpty {
+                            if usesCLIModelDiscovery || !options.isEmpty {
                                 Menu(tr("选择模型", "Choose model")) {
                                     Button((cliModelBinding.wrappedValue.isEmpty ? "✓ " : "") + tr("使用 CLI 默认模型", "Use CLI default")) {
                                         cliModelBinding.wrappedValue = ""
                                     }
-                                    Divider()
+                                    if !options.isEmpty { Divider() }
                                     ForEach(options) { option in
                                         Button {
                                             cliModelBinding.wrappedValue = option.id
@@ -83,7 +96,7 @@ struct SentinelSettingsView: View {
                                 }
                                 .controlSize(.small)
                             }
-                            if values.backend == "agy" || values.backend == "opencode" {
+                            if usesCLIModelDiscovery {
                                 Button {
                                     Task { await loadCLIModelsIfNeeded(force: true) }
                                 } label: {
@@ -95,6 +108,11 @@ struct SentinelSettingsView: View {
                                 .help(tr("重新读取此 CLI 的可用模型列表", "Reload available models from this CLI"))
                                 .accessibilityLabel(tr("刷新模型列表", "Refresh model list"))
                             }
+                        }
+                        if discoveredModels[values.backend]?.isEmpty == true && !loadingModelsFor.contains(values.backend) {
+                            Text(tr("暂未读到可用模型，可以刷新列表或手动输入模型 ID。",
+                                    "No models loaded. Refresh the list or enter a model ID."))
+                                .font(.caption).foregroundStyle(.secondary)
                         }
                         TextField(cliModelPlaceholder, text: cliModelBinding)
                         Text(tr("可执行文件路径", "Executable path")).font(.caption)
@@ -155,7 +173,7 @@ struct SentinelSettingsView: View {
         switch values.backend {
         case "agy": return tr("留空用默认，如 gemini-3.8-flash-high", "Default if blank, e.g. gemini-3.8-flash-high")
         case "opencode": return tr("留空用默认，如 opencode/deepseek-v4.1-flash-free", "Default if blank, e.g. opencode/deepseek-v4.1-flash-free")
-        case "codex": return tr("留空用默认，如 gpt-5", "Default if blank, e.g. gpt-5")
+        case "codex": return tr("留空用默认，如 gpt-6.2-sol", "Default if blank, e.g. gpt-6.2-sol")
         default: return tr("留空用默认，如 sonnet / opus", "Default if blank, e.g. sonnet / opus")
         }
     }
@@ -174,17 +192,20 @@ struct SentinelSettingsView: View {
         return []
     }
 
+    private var usesCLIModelDiscovery: Bool {
+        ["agy", "opencode", "codex"].contains(values.backend)
+    }
+
     private func loadCLIModelsIfNeeded(force: Bool = false) async {
         let tool = values.backend
-        guard loaded, (tool == "agy" || tool == "opencode"), !loadingModelsFor.contains(tool) else { return }
-        if !force, discoveredModels[tool] != nil { return }
+        guard loaded, usesCLIModelDiscovery, !loadingModelsFor.contains(tool) else { return }
+        if !force, discoveredModels[tool]?.isEmpty == false { return }
         loadingModelsFor.insert(tool)
         defer { loadingModelsFor.remove(tool) }
-        var args = ["models", tool]
         let custom = cliPathBinding.wrappedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !custom.isEmpty { args.append(custom) }
-        if let data = try? await SentinelHelper.output(args),
-           let list = try? JSONDecoder().decode([ModelOption].self, from: data) {
+        let data = try? await SentinelHelper.output(["models", tool, custom])
+        let list = data.flatMap { try? JSONDecoder().decode([ModelOption].self, from: $0) } ?? []
+        if !list.isEmpty || discoveredModels[tool] == nil {
             discoveredModels[tool] = list
         }
     }

@@ -46,7 +46,7 @@ final class SamuelDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        sentinel.stop()
+        sentinel.shutdown()
         feed.stop()
         NSStatusBar.system.removeStatusItem(item)
     }
