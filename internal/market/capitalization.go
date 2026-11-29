@@ -54,6 +54,14 @@ type fxQuote struct {
 	at   int64
 }
 
+type FXRate struct {
+	Pair      string  `json:"pair"`
+	Rate      float64 `json:"rate"`
+	At        int64   `json:"at"`
+	FetchedAt int64   `json:"fetched_at"`
+	Source    string  `json:"source"`
+}
+
 func parseCNYRate(body []byte, now time.Time) (fxQuote, error) {
 	if len(body) > MaxBody {
 		return fxQuote{}, fmt.Errorf("汇率响应超过大小限制")

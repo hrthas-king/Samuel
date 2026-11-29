@@ -1534,6 +1534,33 @@ func (t *Tracker) ApplyBatch(batch map[string]SymbolResult, now time.Time) {
 	}
 }
 
+func (t *Tracker) ApplyQuoteIfNewer(sym string, q Quote, receivedAt time.Time) {
+	st, ok := t.feeds[sym]
+	if !ok {
+		return
+	}
+	if st.quote != nil {
+		if q.TradeTime < st.quote.TradeTime {
+			return
+		}
+		if q.TradeTime == st.quote.TradeTime && !st.receivedAt.IsZero() && !receivedAt.After(st.receivedAt) {
+			return
+		}
+		if yahooRetainQuote(*st.quote, q, receivedAt) != "" {
+			return
+		}
+	}
+	qCopy := q
+	if qCopy.Alias == "" {
+		qCopy.Alias = AliasFor(sym)
+	}
+	st.quote = &qCopy
+	st.receivedAt = receivedAt
+	st.err = ""
+	st.failures = 0
+	st.retained = ""
+}
+
 func (t *Tracker) Fail(sym, reason string) {
 	if st, ok := t.feeds[sym]; ok {
 		if len(reason) > 180 {
@@ -1606,6 +1633,84 @@ func (t *Tracker) Views(now time.Time, intervalSeconds int) []View {
 			Healthy:     healthy,
 			Reason:      reason,
 			ReceivedAge: agePtr,
+		})
+	}
+	return out
+}
+
+// PortfolioQuoteView keeps the previous session's original label and timestamp intact
+// while separating freshness/health from session state for portfolio valuation.
+type PortfolioQuoteView struct {
+	View
+	ReceivedAt     time.Time
+	Failures       int
+	SessionExpired bool
+	Retained       string
+}
+
+func (t *Tracker) PortfolioViews(now time.Time, intervalSeconds int) []PortfolioQuoteView {
+	if intervalSeconds < 2 {
+		intervalSeconds = 2
+	}
+	maxAge := math.Max(float64(6*intervalSeconds)+float64(TimeoutMillis)/1000.0, 30.0)
+	out := make([]PortfolioQuoteView, 0, len(t.symbols))
+	for _, sym := range t.symbols {
+		st := t.feeds[sym]
+		if st == nil {
+			st = &feedState{err: "等待 " + AliasFor(sym) + " 实时行情"}
+		}
+		var agePtr *float64
+		reason := st.err
+		healthy := false
+		state := StateClosed
+		sessionExpired := false
+		if st.quote != nil {
+			if st.quote.State != "" {
+				state = st.quote.State
+			} else {
+				state = StateRegular
+			}
+		}
+		if st.quote != nil && !st.receivedAt.IsZero() {
+			age := math.Max(0, now.Sub(st.receivedAt).Seconds())
+			agePtr = &age
+			if age > maxAge {
+				if reason == "" {
+					reason = "超过预期刷新时间，数据源失联"
+				}
+				healthy = false
+			} else if st.failures == 0 && st.err == "" {
+				healthy = true
+				reason = ""
+			}
+		}
+		var qCopy *Quote
+		if st.quote != nil {
+			c := *st.quote
+			qCopy = &c
+			if st.retained != "" {
+				qCopy.Session += "；" + st.retained
+			}
+			if yahooCachedSessionExpired(c, now) {
+				sessionExpired = true
+				healthy = false
+				reason = "交易时段已切换，等待当前时段行情"
+			}
+		}
+		out = append(out, PortfolioQuoteView{
+			View: View{
+				Symbol:      sym,
+				Alias:       AliasFor(sym),
+				State:       state,
+				Quote:       qCopy,
+				Healthy:     healthy,
+				Reason:      reason,
+				ReceivedAge: agePtr,
+			},
+			ReceivedAt:     st.receivedAt,
+			Failures:       st.failures,
+			SessionExpired: sessionExpired,
+			Retained:       st.retained,
 		})
 	}
 	return out

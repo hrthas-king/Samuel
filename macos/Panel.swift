@@ -10,6 +10,7 @@ struct Panel: View {
     @ObservedObject var sentinel: SentinelStore
     let size: CGSize
     let close: () -> Void
+    let openPortfolio: () -> Void
     let quit: () -> Void
     @ViewState private var showingSettings = false
     @ViewState private var showingSentinel = false
@@ -32,6 +33,7 @@ struct Panel: View {
                     Text(feed.failed ? "行情服务未启动 / Data service unavailable" : "正在连接行情 / Connecting")
                         .foregroundStyle(.secondary)
                     if feed.failed { Button("重试 / Retry") { feed.start() } }
+                    Button("我的持仓 / Portfolio", action: openPortfolio)
                     Button("美股宏观 / Macro Sentinel") { showingSentinel = true }
                     Button("退出 Samuel / Quit Samuel", action: quit)
                 }
@@ -55,7 +57,7 @@ struct Panel: View {
 
     private func content(_ state: Frame) -> some View {
         VStack(spacing: 0) {
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 Image(systemName: "chart.line.uptrend.xyaxis")
                     .foregroundStyle(.tint)
                 Picker(state.tr("行情分组", "Market group"), selection: Binding(
@@ -66,11 +68,16 @@ struct Panel: View {
                     }
                 }
                 .labelsHidden()
+                .frame(minWidth: 130)
                 .accessibilityLabel(state.tr("行情分组", "Market group"))
                 Button { feed.send("refresh") } label: {
                     Image(systemName: "arrow.clockwise")
                 }
                 .help(state.tr("刷新行情", "Refresh quotes"))
+                Button(action: openPortfolio) {
+                    Label(state.tr("持仓", "Portfolio"), systemImage: "briefcase")
+                }
+                .help(state.tr("我的持仓 · 手动录入、实时估值与导出", "My Portfolio · Holdings, live valuation & Excel export"))
                 Button { showingSentinel = true } label: {
                     Label(state.tr("宏观", "Macro"), systemImage: "gauge.with.dots.needle.50percent")
                 }

@@ -106,3 +106,64 @@ with TemporaryDirectory() as tmp:
                            env=offline, capture_output=True, check=True)
     settings = json.loads(subprocess.check_output([helper, "sentinel", "settings", "get"], env=offline))
     assert settings["backend"] == "opencode" and settings["opencodeModel"] == "opencode/deepseek-v4.1-flash-free" and settings["agyModel"] == "gemini-3.8-flash-high" and settings["hasFREDKey"] and b"fixture-only" not in saved.stdout
+
+    # Portfolio 1.4.0 regression on compiled Universal binaries (isolated temp directory, offline-safe).
+    port_cfg = Path(tmp) / "portfolio_dir" / "config.json"
+    port_xlsx = Path(tmp) / "Samuel_CaseF.xlsx"
+    proc = subprocess.Popen(
+        [helper],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        env={**offline, "SAMUEL_CONFIG": str(port_cfg)},
+        text=True,
+    )
+    def send_and_wait(cmd, target_req):
+        proc.stdin.write(json.dumps(cmd) + "\n")
+        proc.stdin.flush()
+        frames_seen = []
+        while True:
+            line = proc.stdout.readline()
+            assert line, f"helper exited while waiting for {target_req}"
+            obj = json.loads(line)
+            if "portfolioReply" in obj and obj["portfolioReply"].get("reqId") == target_req:
+                return obj["portfolioReply"], frames_seen
+            if "portfolio" in obj:
+                frames_seen.append(obj)
+
+    r0, _ = send_and_wait({"action": "portfolio_visible", "on": True, "reqId": "r0"}, "r0")
+    assert r0["ok"] and r0["snapshot"]["isEmpty"] is True
+    r1, _ = send_and_wait({"action": "portfolio_submit_tx", "reqId": "r1", "payload": {
+        "id": "b-dep", "type": "deposit", "account": "Simulated", "currency": "CNY", "amount": "100000", "occurred_at": "2026-11-10T10:00:00+08:00"
+    }}, "r1")
+    r2, _ = send_and_wait({"action": "portfolio_submit_tx", "reqId": "r2", "payload": {
+        "id": "b-buy1", "type": "buy", "account": "Simulated", "market": "SZSE", "code": "000001", "name": "PingAnBank", "currency": "CNY",
+        "quantity": "100", "price": "10.00", "fee": "5", "occurred_at": "2026-11-10T10:01:00+08:00"
+    }}, "r2")
+    r3, _ = send_and_wait({"action": "portfolio_submit_tx", "reqId": "r3", "payload": {
+        "id": "b-oversell", "type": "sell", "account": "Simulated", "market": "SZSE", "code": "000001", "currency": "CNY",
+        "quantity": "999", "price": "10.00", "fee": "0", "occurred_at": "2026-11-10T10:02:00+08:00"
+    }}, "r3")
+    r4, seen_frames = send_and_wait({"action": "portfolio_snapshot", "reqId": "r4"}, "r4")
+    assert r1["ok"] and r2["ok"] and not r3["ok"] and r4["ok"]
+    snap = r4["snapshot"]
+    assert snap["summary"]["cashTotalCny"] == 98995.0
+    assert snap["positions"][0]["code"] == "000001" and snap["positions"][0]["symbol"] == "000001.SZ"
+    snap_id = snap["snapshotId"]
+    p1, _ = send_and_wait({"action": "portfolio_pin_export", "value": snap_id, "reqId": "p1"}, "p1")
+    w1, _ = send_and_wait({"action": "portfolio_write_export", "reqId": "w1", "payload": {"snapshotId": snap_id, "path": str(port_xlsx)}}, "w1")
+    assert p1["ok"] and w1["ok"]
+    proc.stdin.close()
+    assert proc.wait(timeout=10) == 0
+
+    subprocess.run([app, "--check-portfolio"], input=json.dumps({"portfolioReply": r4}) + "\n", text=True, check=True)
+    if seen_frames:
+        subprocess.run([app, "--check-feed"], input=json.dumps(seen_frames[-1]) + "\n", text=True, check=True)
+    assert port_xlsx.exists()
+    import zipfile
+    import xml.etree.ElementTree as ET
+    with zipfile.ZipFile(port_xlsx) as zf:
+        wb_xml = ET.fromstring(zf.read("xl/workbook.xml"))
+        sheet_names = [el.attrib["name"] for el in wb_xml.iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}sheet")]
+        assert sheet_names == ["资产总览", "持仓明细", "交易流水"], sheet_names
+        sst = [el.text or "" for el in ET.fromstring(zf.read("xl/sharedStrings.xml")).iter("{http://schemas.openxmlformats.org/spreadsheetml/2006/main}t")]
+        assert "000001" in sst
+

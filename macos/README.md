@@ -1,27 +1,28 @@
 # Samuel for macOS
 
-Samuel 在 Mac 菜单栏显示网络状态和两只标的的涨跌幅。点击行情条可查看分时图、盘口和资讯，也可从「宏观」打开美股宏观情绪面板。
+Samuel 在 Mac 菜单栏显示网络状态和两只标的的涨跌幅。点击行情条可查看分时图、盘口和资讯，也可从顶部进入「持仓」管理多账户资产与 AI 总结，或从「宏观」打开美股宏观情绪面板。
 
 ## 下载与升级
 
-**1.3.2** 适用于 **macOS 13 或更新版本**。Apple Silicon 和 Intel Mac 共用一个安装包。
+**1.4.0** 适用于 **macOS 13 或更新版本**。Apple Silicon 和 Intel Mac 共用一个安装包。
 
-1. 在 [macOS 1.3.2 发布页](https://github.com/hrthas-king/Samuel/releases/tag/macos-v1.3.2) 下载 `Samuel-1.3.2-macos-universal.zip`。
+1. 在 [macOS 发布页](https://github.com/hrthas-king/Samuel/releases?q=macos-v) 下载 `Samuel-<版本>-macos-universal.zip`（如 `Samuel-1.4.0-macos-universal.zip`）。
 2. 如果 Samuel 正在运行，点击菜单栏行情条，在齿轮菜单中选「退出 Samuel」。
 3. 解压 ZIP，将 `Samuel.app` 拖到 Finder 的「应用程序」。升级时在 Finder 提示中选择替换，然后打开 Samuel。
 
 发布包采用临时签名（ad hoc），Apple 公证状态可在发布页核对。压缩包校验值见同页的 `SHA256SUMS-macos.txt`。下载两个文件后，可在终端进入所在目录运行 `shasum -a 256 -c SHA256SUMS-macos.txt`。
 
-## 查看行情
+## 查看行情、持仓与 AI 总结
 
 - 点击菜单栏打开面板，从顶部选择行情分组。默认组合是 VOO 和 QQQ。美股和欧洲指数使用 Yahoo Finance，中国内地、香港、日韩和商品组合使用腾讯行情。
 - 点击任一标的查看分时。悬停显示具体时刻、价格和涨跌幅，单击固定。分时图按北京时间 10:00 至次日 09:00 绘制，报价时间按交易所时区显示。
 - 点击圆箭头请求刷新。齿轮里可调整刷新间隔、界面语言、涨跌配色和自定义组合，也可启用「登录时启动」。
-- 「宏观」提供风险温度、VIX 和 CNN 恐惧与贪婪指数，以及历史信号回填。配置方式见 [美股宏观功能说明](../README.md#macos-美股宏观情绪与择时)。
+- 「持仓」打开独立可缩放窗口，支持多账户持仓账本、`清仓亏损`/`总亏损` 汇总、场外基金 `QQQ` 等 24×5 基准跟踪、安全删除持仓、Excel 导出以及一键「AI 总结」（结合持仓敞口、宏观利率通胀、VIX/CNN 情绪与各标的近期资讯生成研判）。
+- 「宏观」提供风险温度、VIX 和 CNN 恐惧与贪婪指数，以及历史信号回填、进度查看与模型列表刷新。配置方式见 [美股宏观功能说明](../README.md#macos-美股宏观情绪与择时)。
 
 ## 行情更新与故障排查
 
-1.3.2 在 Yahoo 认证报价失败或只返回一个标的时，并行补取缺失标的的同源公开图表报价。备用接口显示可核实的常规报价，详情会标注上次报价的时段和时间。Yahoo 返回 HTTP 429 时，常规行情轮询等待 30 秒再请求。
+1.3.2 起在 Yahoo 认证报价失败或只返回一个标的时，并行补取缺失标的的同源公开图表报价。备用接口显示可核实的常规报价，详情会标注上次报价的时段和时间。Yahoo 返回 HTTP 429 时，常规行情轮询等待 30 秒再请求。
 
 | 菜单栏或详情提示 | 含义与操作 |
 | --- | --- |
@@ -34,13 +35,13 @@ Samuel 在 Mac 菜单栏显示网络状态和两只标的的涨跌幅。点击�
 
 ## 从源码构建
 
-需要 macOS、Xcode 命令行工具和 Go 1.24 或更新版本。从 [macOS 1.3.2 标签](https://github.com/hrthas-king/Samuel/tree/macos-v1.3.2) 取得源码，在仓库根目录执行。
+需要 macOS、Xcode 命令行工具和 Go 1.24 或更新版本。在仓库根目录执行：
 
 ```sh
 go test ./...
 bash scripts/build-macos.sh
 ```
 
-通用安装包输出到 `dist/Samuel-1.3.2-macos-universal.zip`。应用设置与宏观快照保存在 `~/Library/Application Support/Samuel/`。
+通用安装包输出到 `dist/Samuel-1.4.0-macos-universal.zip`。应用设置、持仓账本（`portfolio.json`）与宏观/AI 总结快照保存在 `~/Library/Application Support/Samuel/`。
 
-[更新记录](../docs/CHANGELOG.md#macos-132) · [项目首页](../README.md)
+[更新记录](../docs/CHANGELOG.md#macos-140) · [项目首页](../README.md)

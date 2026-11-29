@@ -87,11 +87,15 @@ func (c CLIModel) Complete(ctx context.Context, in Input, feedback string) ([]by
 	} else {
 		c.progress.line("正在重新生成报告… / Regenerating the report…")
 	}
-	path, err := c.executable()
+	messages, err := analysisMessages(in, feedback)
 	if err != nil {
 		return nil, err
 	}
-	messages, err := analysisMessages(in, feedback)
+	return c.completeMessages(ctx, messages)
+}
+
+func (c CLIModel) completeMessages(ctx context.Context, messages []message) ([]byte, error) {
+	path, err := c.executable()
 	if err != nil {
 		return nil, err
 	}

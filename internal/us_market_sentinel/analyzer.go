@@ -47,13 +47,17 @@ func analysisMessages(in Input, validationError string) ([]message, error) {
 }
 
 func (c ChatClient) Complete(ctx context.Context, in Input, validationError string) ([]byte, error) {
-	address, err := url.Parse(strings.TrimRight(c.BaseURL, "/") + "/chat/completions")
-	if err != nil || address.Scheme != "https" || address.Hostname() == "" || address.User != nil || address.RawQuery != "" || address.Fragment != "" {
-		return nil, errors.New("LLM 服务需要有效的 HTTPS 地址")
-	}
 	messages, err := analysisMessages(in, validationError)
 	if err != nil {
 		return nil, err
+	}
+	return c.completeMessages(ctx, messages)
+}
+
+func (c ChatClient) completeMessages(ctx context.Context, messages []message) ([]byte, error) {
+	address, err := url.Parse(strings.TrimRight(c.BaseURL, "/") + "/chat/completions")
+	if err != nil || address.Scheme != "https" || address.Hostname() == "" || address.User != nil || address.RawQuery != "" || address.Fragment != "" {
+		return nil, errors.New("LLM 服务需要有效的 HTTPS 地址")
 	}
 	payload, err := json.Marshal(map[string]any{"model": c.Model, "messages": messages, "response_format": map[string]string{"type": "json_object"}})
 	if err != nil {

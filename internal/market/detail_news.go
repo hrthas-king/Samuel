@@ -187,7 +187,7 @@ func newsTerms(symbol, name, quoteType, language string) (string, string) {
 		if en {
 			return "\"" + name + "\" (earnings OR guidance OR management OR regulation OR \"export controls\" OR tariffs)", name
 		}
-		return "\"" + name + "\" (财报 OR 业绩 OR 管理层 OR 监管 OR 出口管制 OR 关税)", name
+		return "\"" + name + "\" (财报 OR 年报 OR 业绩 OR 管理层 OR 监管 OR 出口管制 OR 关税)", name
 	}
 	switch symbol {
 	case "GC=F":

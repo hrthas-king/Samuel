@@ -19,19 +19,22 @@ import (
 	"github.com/hrthas-king/Samuel/internal/locale"
 	"github.com/hrthas-king/Samuel/internal/market"
 	"github.com/hrthas-king/Samuel/internal/network"
+	"github.com/hrthas-king/Samuel/internal/portfolio"
 	"github.com/hrthas-king/Samuel/internal/ui"
 	sentinel "github.com/hrthas-king/Samuel/internal/us_market_sentinel"
 	"github.com/hrthas-king/Samuel/internal/watchlist"
 )
 
-var version = "1.3.3"
+var version = "1.4.0"
 
 type command struct {
-	Action string `json:"action"`
-	Value  string `json:"value"`
-	Second string `json:"second"`
-	Number int    `json:"number"`
-	On     bool   `json:"on"`
+	Action  string          `json:"action"`
+	Value   string          `json:"value"`
+	Second  string          `json:"second"`
+	Number  int             `json:"number"`
+	On      bool            `json:"on"`
+	ReqID   string          `json:"reqId,omitempty"`
+	Payload json.RawMessage `json:"payload,omitempty"`
 }
 
 type group struct {
@@ -65,21 +68,22 @@ type chart struct {
 }
 
 type frame struct {
-	Language   string  `json:"language"`
-	Interval   int     `json:"interval"`
-	UpIsRed    bool    `json:"upIsRed"`
-	ShowNet    bool    `json:"showNet"`
-	Status     string  `json:"status"`
-	Country    string  `json:"country"`
-	Latency    string  `json:"latency"`
-	Up         string  `json:"up"`
-	Down       string  `json:"down"`
-	Group      string  `json:"group"`
-	Groups     []group `json:"groups"`
-	Quotes     []quote `json:"quotes"`
-	Chart      *chart  `json:"chart,omitempty"`
-	Notice     string  `json:"notice"`
-	Validating bool    `json:"validating"`
+	Language   string                       `json:"language"`
+	Interval   int                          `json:"interval"`
+	UpIsRed    bool                         `json:"upIsRed"`
+	ShowNet    bool                         `json:"showNet"`
+	Status     string                       `json:"status"`
+	Country    string                       `json:"country"`
+	Latency    string                       `json:"latency"`
+	Up         string                       `json:"up"`
+	Down       string                       `json:"down"`
+	Group      string                       `json:"group"`
+	Groups     []group                      `json:"groups"`
+	Quotes     []quote                      `json:"quotes"`
+	Chart      *chart                       `json:"chart,omitempty"`
+	Portfolio  *portfolio.ValuationSnapshot `json:"portfolio,omitempty"`
+	Notice     string                       `json:"notice"`
+	Validating bool                         `json:"validating"`
 }
 
 type activeChart struct {
@@ -207,6 +211,7 @@ func run() error {
 	go func() {
 		defer close(commands)
 		scanner := bufio.NewScanner(os.Stdin)
+		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 		for scanner.Scan() {
 			var cmd command
 			if json.Unmarshal(scanner.Bytes(), &cmd) == nil {
@@ -218,6 +223,13 @@ func run() error {
 			}
 		}
 	}()
+
+	port := newPortfolioRuntime(cfg.IntervalSeconds)
+	defer port.close()
+	portTicker := time.NewTicker(time.Duration(app.QuotePollInterval(cfg.IntervalSeconds)) * time.Second)
+	defer portTicker.Stop()
+	// Fetch initial quotes/FX once on startup if the saved ledger already has active holdings/USD cash.
+	port.triggerFetches(ctx, true)
 
 	changes := make(chan struct{}, 1)
 	// Several detail workers can notify concurrently.
@@ -254,18 +266,60 @@ func run() error {
 		}
 		if next.IntervalSeconds != cfg.IntervalSeconds {
 			offer(engine.Interval, next.IntervalSeconds)
+			port.coord.SetInterval(next.IntervalSeconds)
+			portTicker.Reset(time.Duration(app.QuotePollInterval(next.IntervalSeconds)) * time.Second)
 		}
 		cfg = next
 	}
-	if err := encoder.Encode(present(snapshot, cfg)); err != nil {
+	initialFrame := present(snapshot, cfg)
+	initialFrame.Portfolio = port.snapshotIfRelevant()
+	if err := encoder.Encode(initialFrame); err != nil {
 		return err
 	}
 	for {
 		start := false
+		emitFrame := true
 		select {
 		case s := <-snapshots:
 			snapshot = s
+			port.coord.ObserveMainQuotes(s.Quotes, s.At)
 		case <-changes:
+		case res := <-port.quotesCh:
+			if !port.coord.HandleQuoteFetch(res) {
+				emitFrame = false
+			}
+		case res := <-port.fxCh:
+			if !port.coord.HandleFXFetch(res) {
+				emitFrame = false
+			}
+		case res := <-port.lookupCh:
+			_ = encoder.Encode(portfolioReplyEnvelope{PortfolioReply: portfolioReplyBody{
+				ReqID:  res.reqID,
+				Action: "portfolio_lookup",
+				OK:     res.reply.Err == "" || res.reply.Price != nil,
+				Error:  res.reply.Err,
+				Lookup: &res.reply,
+			}})
+			emitFrame = false
+		case res := <-port.exportCh:
+			if port.pendingExports > 0 {
+				port.pendingExports--
+			}
+			port.coord.DiscardPinnedExport(res.snapshotID)
+			body := portfolioReplyBody{
+				ReqID:      res.reqID,
+				Action:     "portfolio_write_export",
+				OK:         res.err == nil,
+				ExportPath: res.path,
+			}
+			if res.err != nil {
+				body.Error = res.err.Error()
+			}
+			_ = encoder.Encode(portfolioReplyEnvelope{PortfolioReply: body})
+			emitFrame = false
+		case <-portTicker.C:
+			port.triggerFetches(ctx, false)
+			emitFrame = false
 		case result := <-validated:
 			validating = false
 			if result.err != nil {
@@ -275,9 +329,28 @@ func run() error {
 			}
 		case cmd, open := <-commands:
 			if !open {
+				for port.pendingExports > 0 {
+					res := <-port.exportCh
+					port.pendingExports--
+					port.coord.DiscardPinnedExport(res.snapshotID)
+					body := portfolioReplyBody{
+						ReqID:      res.reqID,
+						Action:     "portfolio_write_export",
+						OK:         res.err == nil,
+						ExportPath: res.path,
+					}
+					if res.err != nil {
+						body.Error = res.err.Error()
+					}
+					_ = encoder.Encode(portfolioReplyEnvelope{PortfolioReply: body})
+				}
 				return nil
 			}
 			next := cfg
+			if handled, changed := port.handleCommand(ctx, cmd, encoder); handled {
+				emitFrame = changed
+				break
+			}
 			switch cmd.Action {
 			case "open":
 				for _, view := range views(snapshot, cfg.MarketGroup) {
@@ -299,6 +372,8 @@ func run() error {
 				if cfg.MarketGroup == market.GroupTop2US {
 					engine.RequestTopUSRefresh()
 				}
+				port.coord.ResetInFlight()
+				port.triggerFetches(ctx, true)
 				start = true
 			case "group":
 				if cfg.HasMarketGroup(cmd.Value) {
@@ -337,8 +412,12 @@ func run() error {
 				}
 			}
 		}
+		if !emitFrame {
+			continue
+		}
 		f := present(snapshot, cfg)
 		f.Notice, f.Validating = notice, validating
+		f.Portfolio = port.snapshotIfRelevant()
 		for _, view := range views(snapshot, cfg.MarketGroup) {
 			if view.Symbol == current.symbol {
 				f.Chart = current.update(view, cfg.Language, time.Now(), start, intraday, detail)
