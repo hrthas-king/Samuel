@@ -9,6 +9,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/hrthas-king/Samuel/internal/app"
+	"github.com/hrthas-king/Samuel/internal/bjtime"
 	"github.com/hrthas-king/Samuel/internal/ipinfo"
 	"github.com/hrthas-king/Samuel/internal/locale"
 	"github.com/hrthas-king/Samuel/internal/market"
@@ -88,7 +89,7 @@ func quotePriceChangeText(q market.Quote) string {
 	// This value copy only changes compact presentation; source provenance
 	// remains available in the menu, full tooltip and diagnostics.
 	q.Reference = false
-	if tag := q.FeedTag(time.Now()); tag != "" {
+	if tag := q.FeedTag(bjtime.Now()); tag != "" {
 		text += " [" + tag + "]"
 	}
 	return text
@@ -97,6 +98,9 @@ func quotePriceChangeText(q market.Quote) string {
 func QuoteSummary(s app.Snapshot) string {
 	if len(s.Quotes) == 0 {
 		g := market.GroupByID(s.MarketGroup)
+		if g.ID == market.GroupTop2US && len(g.Symbols) == 0 {
+			return "等待市值排名"
+		}
 		parts := make([]string, 0, len(g.Symbols))
 		for _, sym := range g.Symbols {
 			parts = append(parts, fmt.Sprintf("%s --", market.AliasFor(sym)))
@@ -164,8 +168,7 @@ func TrayTooltipLanguage(s app.Snapshot, language string) string {
 	return prefix + string(utf16.Decode(ipUnits)) + hint + suffix
 }
 
-// OverlayTooltip 生成任务栏悬浮条的详细悬停提示，同时包含 GeoPulse 网络状态与五态时段行情详情。
-func OverlayTooltip(s app.Snapshot) string {
+func networkTooltip(s app.Snapshot) string {
 	ip := s.Geo.IP
 	if ip == "" {
 		ip = "查询中/未知"
@@ -197,7 +200,12 @@ func OverlayTooltip(s app.Snapshot) string {
 	if s.EgressActive {
 		lines = append(lines, "  模式: 检测到 TUN / 系统代理活跃（30s 自动复核出口）")
 	}
-	lines = append(lines, "")
+	return strings.Join(lines, "\n")
+}
+
+// OverlayTooltip combines network and market details for diagnostics.
+func OverlayTooltip(s app.Snapshot) string {
+	lines := []string{networkTooltip(s), ""}
 	for _, v := range s.Quotes {
 		lines = append(lines, "【行情】"+v.Tooltip())
 	}
@@ -208,7 +216,13 @@ func OverlayTooltip(s app.Snapshot) string {
 // DiagnosticsText 生成完整诊断报告（供菜单诊断弹窗或 --probe 使用）。
 func DiagnosticsText(version string, s app.Snapshot) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Samuel %s | UTC %s\n", version, time.Now().UTC().Format(time.RFC3339))
+	nowBJ := bjtime.Now()
+	ts := bjtime.CurrentStatus()
+	syncLabel := "本地回退"
+	if ts.Synced {
+		syncLabel = fmt.Sprintf("已联网校准 (%s, 偏差 %+dms)", ts.Source, ts.OffsetMs)
+	}
+	fmt.Fprintf(&b, "Samuel %s | 北京时间 %s [%s] | UTC %s\n", version, nowBJ.Format("2006-01-02 15:04:05"), syncLabel, nowBJ.UTC().Format(time.RFC3339))
 	fmt.Fprintf(&b, "================================================================\n")
 	fmt.Fprintf(&b, "[GeoPulse 网络与出口监控]\n")
 	fmt.Fprintf(&b, "  连通状态: %s (%s) | 连续失败: %d\n", StatusText(s.Status), s.Status, s.Failures)

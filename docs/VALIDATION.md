@@ -1,6 +1,104 @@
 # 验证记录 (Validation)
 
-## v1.0.16：中英文界面正式发行与格式兼容（最新）
+## macOS 1.6.1 持仓收益率对账
+
+- 用合成账本覆盖建档前入金、建档后行情涨跌及当日追加资金。今日、每日、每周和每月的账户收益率末点与同一估值下的总览完全一致。
+- 回放旧格式历史，验证首笔分时样本可恢复起算资产。用建档日行情上涨后入金的场景验证，历史重算仍采用首笔估值的行情与汇率。修改期初净投入时，保留已有分时样本并重新计算账户收益。
+- 通过 `go test -count=1 ./...`、`go vet ./...`、Swift 曲线回归和通用包检查。两个二进制的 Apple Silicon 和 Intel 版本均返回 `1.6.1`。
+
+## macOS 1.6.0 持仓收益曲线
+
+- **算法、边界与历史重算测试（`internal/portfolio`）**：
+  - `performance_test.go` 覆盖合成对账基准案例（期初 `100,000` → 入金 `+20,000` 平价 → 次日增值 `+2,400` → 再次日出金 `-10,000` 平价 → 期末 `112,400` / 净入金 `+10,000` / 收益额 `+2,400` / 时间加权收益率 `+2.00%`，日收益之和等于周、月收益）、+10%/−10% 复合 `-1.00%`、空账户首笔入金建基、纯出入金、手续费一次计入、全额出金归零、同秒估值/资金流匹配（`effectiveDayEvalEnd`）、Modified Dietz 回退「估算」与缺口留白、跨年周、跨月拆月、闰年 2 月 29 日、美股周五收盘折算北京时间周六及 30 天窗口保留起算基准。
+  - `performance_store_test.go` 验证空账本不提前建档、同日多次刷新不重复产生日点、今日实时分时点位按分钟/资产变动采集并正确剥离当日出入金、后台 60s 节流轮询不误降级为 `cached`、重启无双倍计入资金流、补录/纠错/删除历史交易仅重算受影响日期后段并保留原历史报价/汇率来源、休市周末承接与交易日缺失留待补、不完整估值不写入虚假总资产，以及损坏或未来版本 `portfolio_history.json` 保留原文件且可恢复重建。
+- **全仓 Go 单元测试与跨平台验证**：`gofmt -l cmd internal` 洁净；`CGO_ENABLED=0 go test -count=1 ./...` 全部 10 个含测试 Go 包通过，`CGO_ENABLED=0 go vet ./...` 通过；`GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...`、`go vet ./...` 与 `go test -exec=true ./...` 全部 12 个含测试包交叉编译与运行通过。
+- **SwiftUI 绘图检查与 Universal 打包校验**：独立编译运行 `tests/macos/PortfolioPerformanceChartTests.swift`（覆盖 `今日` 分时序列、30 天裁剪保留起算收益、缺失/未来留白、多粒度访问、单点居中与命中）、`ChartWindowTests.swift` 与 `BookkeepingChartTests.swift`；`Samuel-1.6.0-macos-universal.zip`（SHA-256 `4641d86f07c08a1dfad8ec4b85ee774a67cd4797994147ac7d7bcdda0522c7d2`）解压后安装至 `/Applications/Samuel.app`，通过 `codesign --verify --deep --strict`、`lipo -archs`（`arm64` + `x86_64`）、版本 `1.6.0` 检查、`scripts/check-macos-bundle.py` 全链路回归，并在实机后台采集验证今日分时点位自动累积（`09:59:48` 与 `10:41:33` 等）。
+- **版本升级与回退兼容性验证（`v1.5.1 → v1.6.0 → v1.5.1 → v1.6.0`）**：以 `macos-v1.5.1`（`f0b00e0`）与 `1.6.0` 编译后 `SamuelData` 在隔离临时 `SAMUEL_CONFIG` 目录依次执行初始化、只读升级、写入流水、回退至 `1.5.1`、再升级至 `1.6.0` 四轮核对，确认 `config.json`、`portfolio.json`（含 `c02a6789a1e4…` → `ba1cbc8abf38…`）与独立生活记账 `bookkeeping.json`（`6e735baa51a4…`）完整一致、`portfolio_history.json` 正常延续。
+
+## macOS 1.5.1 主题外观、缩写分组与二级记账分类
+
+- **主题外观持久化与跨端配置测试**：[`config_test.go`](../internal/config/config_test.go) 的 `TestThemeConfigRoundTrip` 验证默认 `system`、`light`/`dark`/`system` 往返持久化及非法主题值拦截；`scripts/check-macos-bundle.py` 向编译后的 `SamuelData` 发送 `theme: "dark"` 验证输出帧与 `config.json` 同步写入。
+- **全仓 Go 单元测试与跨平台验证**：`gofmt -l cmd internal` 洁净；`CGO_ENABLED=0 go test -count=1 ./...` 全部 10 个含测试 Go 包通过（含 `internal/bookkeeping` 7 组完整单测与 `internal/ui` `TestGroupShortLabels`），`go vet ./...` 通过；`GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...`、`go vet ./...` 与 `go test -exec=true ./...` 全部 12 个含测试包交叉编译通过。
+- **Universal 打包与回归**：版本字段（`macos/Info.plist` 两个字段与 `Samuel --version` / `SamuelData --version`）均为 `1.5.1`；`Samuel-1.5.1-macos-universal.zip`（SHA-256 `9ae40722ebecab424f941a7e00543a7d34de109efb7667b87e4f244d874f331b`）解压后通过 `codesign --verify --deep --strict`、`lipo -archs` 双架构检查与 `scripts/check-macos-bundle.py` 全链路检验（含 `ChartWindowTests` 与 `BookkeepingChartTests`），并覆盖安装至 `/Applications/Samuel.app` 启动运行。
+
+## macOS 1.5.0 记账与报表
+
+- **Go 单元测试与跨平台静态检查**：`gofmt -l cmd internal` 无未格式化文件；`CGO_ENABLED=0 go test -count=1 ./...`、`go vet ./...` 全部通过（含新增 `internal/bookkeeping` 账本持久/旧文件保护、对账与边界测试、报表闰年/跨年/负结余/未知期初、原生 `.xlsx` 快照隔离导出测试，以及既有 `internal/portfolio`、`internal/market`、`internal/us_market_sentinel` 等全部包）；`GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build ./...`、`go vet ./...` 与 `go test -exec=true ./...` 均通过。
+- **SwiftUI / 原生绘图测试**：`macos/*.swift` 零警告通过 macOS 13+ arm64/x86_64 双架构编译；独立编译运行 `tests/macos/ChartWindowTests.swift` 与 `tests/macos/BookkeepingChartTests.swift`（覆盖空期、负结余对称零线、平值全零补白、闰年 2 月 29 日与 12 个月横轴刻度与取点命中），全部断言通过。
+- **Universal 包构建、签名与回归（`scripts/check-macos-bundle.py`）**：`Info.plist` 两个版本字段以及 `Samuel --version`、`SamuelData --version` 均报告 `1.5.0`；`Samuel-1.5.0-macos-universal.zip`（SHA-256 `10d25038e9c9d6e51ce7a5e7764516718e35a15c5c0ad1a6ab7c61d3a4e58eff`）解压后通过 `codesign --verify --deep --strict`、双架构 `lipo -archs` 校验及 `--check-feed` / `--check-sentinel` / `--check-portfolio` / `--check-bookkeeping`（含行情分组缩写字段 `shortName` 与一/二级分类汇总验证）。
+- **对账数字与 Excel 验证**：在隔离离线环境中针对 `SamuelData` 执行了「期初 1,000 元、一/二月预算 100 元 → 1/31 收入 200 元+支出 80 元（1,120 元、80% 接近上限预警）→ 重复请求幂等与过期版本拦截 → 支出移至 2/1（一月回 1,200 元 0%、二月 1,120 元 80%）→ 改为 100 元（100% 已用完）→ 锁定导出 → 删除恢复 1,200 元（0%）」全链路验证，核对导出工作表为 `["流水", "月度预算", "收支与现金汇总"]` 且保留精确数值与百分比单元格，快照在随后删除操作下保持不变。
+- **1.4.0 → 1.5.0 → 1.4.0 → 1.5.0 往返升级与回退验证**：以真实编译产物 `Samuel-1.4.0-macos-universal.zip` 与 `Samuel-1.5.0-macos-universal.zip` 共用同一隔离临时目录 `SAMUEL_CONFIG` 执行四轮读写，实测每一步后 `config.json`、`portfolio.json`、`us_market_sentinel/.env` 与 `bookkeeping.json` 的 SHA-256 完全一致，旧持仓现金 `98995.0`、持仓 `000001`、宏观配置与新增生活流水均无损保留。
+
+## macOS 1.3.1
+
+- 安装版在临时配置下通过 FRED 公开 CSV 读取全部七个宏观序列，同次研判取得 VIX、CNN 指数及近 48 小时快讯。
+- 离线回归覆盖七个序列的 CSV 解析与净流动性计算、模型后端配置、快讯解码和护栏 E。信用利差缺失时，原建议 1.75× 改为谨慎减量，倍率最多 1.00×。
+- 通过 `go test -count=1 ./...`、`go vet ./...` 和原生应用与行情助手的数据交换检查。应用及助手均包含 arm64 和 x86_64，通用包通过解压与签名校验。
+
+## macOS 1.3.0 美股宏观情绪与择时
+
+2026-11-21 使用 Go 1.24.13、`CGO_ENABLED=0` 运行全仓测试与静态检查。`go test -count=1 ./...`、`go vet ./...` 和 `gofmt` 检查均通过。监控模块的 21 项离线测试覆盖 87.2% 的语句。
+
+| 验收场景 | 恐慌与广度 D1 | 美联储与流动性 D2 | 系统性信用 D3 | 基础温度 |
+| --- | ---: | ---: | ---: | ---: |
+| A · 情绪错杀 | 8.65 | 31.725 | 23.00 | 20 |
+| B · 衰退熔断 | 0.00 | 52.750 | 90.00 | 43 |
+| C · 过热顶背离 | 100.00 | 75.675 | 64.25 | 82 |
+
+- **风控与缺失数据**　用模拟模型篡改基础分、报出 −30 分调节并建议 2.0×，确认代码将调节截为 −15，并在衰退情景把倍率压至 0.5×。测试还覆盖右侧确认拦截与放行、48 小时事件边界、缺失权重归一化、模型输出校验重试及超时降级。
+- **观测与回填**　用周频资产负债表和日频逆回购数据核对单位换算与工作日前向填充。实测十进制利差恰好走阔 80 bp 时不会触发严格大于条件。回填测试涵盖周末信号、休市日、目标日缺失、5／20／60 日收益、重复执行和各指数独立的胜率分母。
+- **安装包实连**　签名后的助手从 Yahoo 读到交易日期截至 2026-11-20 的六组日线，每组有 551 至 553 个有效收盘，并读取近 48 小时的 6 条去重新闻。测试使用独立临时配置，未提供 FRED 或模型密钥，报告显示 53.5% 的打分权重覆盖率并列出缺失项。带密钥的 FRED 接口和模型回复路径通过离线模拟验证。
+- **应用集成**　Apple Silicon 原生进程与 Rosetta 下的 Intel 进程均可读取同一份实连报告。通用包通过双架构、版本、签名及应用与助手间的数据交换检查。常规行情流程完成后没有创建宏观快照目录。新生成的快照执行校准后，两指数各期限到期样本均为零，胜率和平均收益保持空值。
+
+## 1.2.7 北京时间分时图
+
+- 复现了旧版在北京时间 10:00 仍返回以交易所当地零点起算的区间。回归测试覆盖北京时间 10:00、跨午夜／跨年、次日 09:00、09:59:59 和下一窗口起点，也覆盖不同系统时区、冬夏令时、迟到的旧报价和超前的行情点。
+- 以 2026-11-18 10:00 至 11-19 09:00（UTC+8）实连核对。Yahoo 返回 VOO 的 395 个有效点，最后一个在次日 08:59。腾讯返回深市 ETF `159632.SZ` 的 237 个点和恒生指数的 302 个点。三组序列均按时间递增且位于同一窗口。
+- Go 单元测试、静态检查与 Swift 原生取点测试通过。macOS 通用包经解压、签名、版本和数据交换检查，在 Apple Silicon Mac 上安装并启动。已安装的行情进程返回 237 个深市 ETF 分时点，原生视图显示了两端日期、北京时间和午间断线。Windows amd64、arm64 的程序和测试均已交叉编译，桌面绘制尚待 Windows 实机验证。
+
+## macOS 1.2.6
+
+- 回放公网出口切换。旧版的 HTTPS 探测已收到新出口响应，菜单栏仍需手动刷新。新版连续两次在下一次探测时自动更新地区，约耗时 5 秒。
+- 通过 Go 测试和静态检查。通用 ZIP 经解压、双架构与签名检查，随后在 Apple Silicon Mac 上验证版本、配置保存和详情卡片的消息交换。
+
+## macOS 1.2.5
+
+- [macOS 构建](https://github.com/hrthas-king/Samuel/actions/workflows/macos.yml) 在 Apple Silicon runner 运行 Go 测试、静态检查与打包验证。检查两种架构、解压后签名、版本、设置持久化、打开和关闭卡片的消息，以及 Swift 对卡片数据的解码。
+- 实机交互可用菜单栏点开卡片，检查两标的切换、取点与固定、上一常规盘涨跌幅、滚动及 Esc。Apple Silicon runner 的自动化验证不代表 Intel 实机交互验证。
+
+## v1.2.3 取点涨跌幅
+
+- 核对取点涨跌幅使用当前图表基准，覆盖上涨、下跌、持平和基准无效。悬停和固定的百分比均通过 100%、125%、150%、200% DPI 绘制验证。
+- `gofmt`、`go vet ./...`、`go test ./...` 与 Windows amd64、arm64 构建通过。本机 1.2.3 已启动并打开可见卡片，配置文件校验一致。
+
+## v1.2.2 曲线取点与常规盘收盘涨跌幅
+
+- 测试覆盖非等间隔时间轴、首尾取点、交易所当地时间、点击固定与取消，以及滚动后的资讯点击。100%、125%、150%、200% DPI 的卡片绘制通过。
+- Yahoo 日线实连核对 VOO 的 2026-11-06 常规盘收盘涨幅为 +0.30%。自动测试覆盖未结束日线、提前收盘、关闭时刻尚未得到确认和港股收盘竞价。
+- `gofmt`、`go vet ./...`、`go test ./...` 与 Windows amd64、arm64 构建通过。本机 1.2.2 已启动并打开可见卡片，配置文件校验一致。
+
+## v1.2.1 分时卡片入口
+
+- 复现并修正锁定时缺少入口、点按偏移误判拖拽、点击后卡片过早消失，以及刷新时命中和位置漂移。原生回归覆盖托盘鼠标与键盘通知、两个菜单入口、透明留白命中和分时卡片移入。UI 套件连续三轮通过。
+- `gofmt`、`go vet ./...`、`go test ./...` 与 Windows amd64、arm64 构建通过。
+- 本机运行实例由 v1.0.16 更新至 1.2.1。旧可执行文件已备份，配置文件校验一致。更新后验证托盘通知能打开可见卡片并保持显示。
+
+## v1.2.0 多维分时详情
+
+- `gofmt`、`go vet ./...`、`go test ./...` 通过。Windows amd64、arm64 的 `CGO_ENABLED=0` 构建通过，amd64 成品报告版本 1.2.0。
+- 中英文多模块位图覆盖 100%、125%、150%、200% DPI，检查盘口网格、图中事件锚点、视口裁剪、滚动终点和资讯高亮。Windows amd64 桌面测试覆盖平滑滚动、滚动后的新闻行点击命中、Esc、锁定穿透及 20 轮开关后的句柄计数。点击测试在交给浏览器之前验证原文 URL。
+- 应用通过 WinHTTP 实连读到高影响日历的实际值、预期值和前值，读取联储下一次排期和 EIA 节假日改期。测试时联储下一次决议排于 2026-12-09 14:00 ET，EIA 库存报告排于 2026-11-12 12:00 ET。 [美联储年度排期](https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm) · [EIA 发布时间表](https://www.eia.gov/petroleum/supply/weekly/schedule.php)
+- 实连核实 Yahoo 的 NVDA 盘口、PE、EPS 和财报日期，腾讯的 159632 盘口及未复权日线 52 周区间，以及东方财富的 600519 实际披露日和报告期 EPS。英文与中文资讯各返回 5 条通过 HTTPS 校验的条目。 [NVDA 官方财报公告](https://investor.nvidia.com/news/press-release-details/2026/NVIDIA-Sets-Conference-Call-for-Third-Quarter-Financial-Results/default.aspx)
+- 日期无可核实时刻的日历条目不进入分时图。OPEC+ 官方公告在本次核对时给出了会期日期，公开高影响日历未提供匹配的精确时间，相关资讯仍可独立显示。 [OPEC+ 官方公告](https://www.opec.org/pr-detail/620-1-november-2026.html)
+
+## v1.1.0 分时卡片与透明主条
+
+- 离屏测试覆盖 100%、125%、150%、200% DPI 和 75%、100%、130% 界面缩放。主条留白像素严格为 `ARGB(0,0,0,0)`，包含中英文卡片、双行报价布局、速率独立着色和抗锯齿边缘的回归。
+- Windows 桌面测试确认透明区域命中、悬停防抖、移出宽限、点击、拖拽、Esc 和锁定穿透。反复打开、绘制并关闭卡片 20 次，预热后的 GDI 和 USER 对象数保持稳定。
+- 使用应用的独立 WinHTTP 分时读取器实连，VOO、DAX、159632、159655 和恒生指数均解析出匹配交易日的有效序列。另有单飞、45 秒缓存、异常价格及跨日点过滤的自动测试。
+- `gofmt`、`go vet ./...`、`go test ./...` 通过。使用 `CGO_ENABLED=0` 生成 Windows amd64 和 arm64 可执行文件，桌面测试在 amd64 上执行。
+
+## v1.0.16：中英文界面正式发行与格式兼容
 
 验证日期：**2026-11-04 美东时间**。
 

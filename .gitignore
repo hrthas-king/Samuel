@@ -1,6 +1,8 @@
 dist/
 .artifacts/
 .toolchain/
+.DS_Store
+.env
 *.exe
 *.zip
 *.tmp

@@ -55,3 +55,25 @@ func TestETFGroupConfigRoundTrip(t *testing.T) {
 		t.Fatalf("saved ETF group %q loaded as %q", c.MarketGroup, got)
 	}
 }
+
+func TestThemeConfigRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if got := LoadFrom(path).Theme; got != ThemeSystem {
+		t.Fatalf("default theme = %q, want %q", got, ThemeSystem)
+	}
+	for _, theme := range []string{ThemeLight, ThemeDark, ThemeSystem} {
+		c := Default()
+		c.Theme = theme
+		if err := SaveTo(path, c); err != nil {
+			t.Fatalf("save theme %q: %v", theme, err)
+		}
+		if got := LoadFrom(path).Theme; got != theme {
+			t.Fatalf("loaded theme = %q, want %q", got, theme)
+		}
+	}
+	bad := Default()
+	bad.Theme = "sepia"
+	if err := SaveTo(path, bad); err == nil {
+		t.Fatalf("expected invalid theme save error")
+	}
+}

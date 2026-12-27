@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/hrthas-king/Samuel/internal/locale"
 	"github.com/hrthas-king/Samuel/internal/watchlist"
@@ -16,6 +17,9 @@ const (
 	DefaultUIScalePercent = 100
 	TrayIconApplication   = "application"
 	TrayIconNetwork       = "network"
+	ThemeSystem           = "system"
+	ThemeLight            = "light"
+	ThemeDark             = "dark"
 )
 
 var UIScalePresets = []int{75, 85, 90, 100, 115, 130}
@@ -36,6 +40,7 @@ var validMarketGroups = map[string]bool{
 
 type Config struct {
 	Language        string           `json:"language,omitempty"`
+	Theme           string           `json:"theme,omitempty"`
 	CustomPairs     []watchlist.Pair `json:"custom_pairs,omitempty"`
 	IntervalSeconds int              `json:"interval_seconds"`
 	ShowNetDetail   bool             `json:"show_net_detail"`
@@ -47,6 +52,17 @@ type Config struct {
 	TrayIcon        string           `json:"tray_icon"`
 	X               *int             `json:"x,omitempty"`
 	Y               *int             `json:"y,omitempty"`
+}
+
+func ValidTheme(theme string) bool {
+	return theme == ThemeSystem || theme == ThemeLight || theme == ThemeDark
+}
+
+func NormalizeTheme(theme string) string {
+	if ValidTheme(theme) {
+		return theme
+	}
+	return ThemeSystem
 }
 
 func ValidInterval(seconds int) bool {
@@ -73,6 +89,7 @@ func ValidUIScalePercent(pct int) bool {
 func Default() Config {
 	return Config{
 		Language:        locale.Chinese,
+		Theme:           ThemeSystem,
 		IntervalSeconds: 2,
 		ShowNetDetail:   false,
 		Locked:          false,
@@ -95,6 +112,9 @@ func Path() string {
 	base := os.Getenv("LOCALAPPDATA")
 	if base == "" {
 		base, _ = os.UserConfigDir()
+		if runtime.GOOS == "darwin" {
+			return filepath.Join(base, "Samuel", "config.json")
+		}
 	}
 	return filepath.Join(base, "PulseBar", "config.json")
 }
@@ -114,6 +134,7 @@ func LoadFrom(path string) Config {
 		return c
 	}
 	c.Language = locale.Normalize(saved.Language)
+	c.Theme = NormalizeTheme(saved.Theme)
 	seen := make(map[string]bool)
 	for _, pair := range saved.CustomPairs {
 		p, err := watchlist.NewPair(pair.Code1, pair.Code2)
@@ -161,6 +182,11 @@ func SaveTo(path string, c Config) error {
 	}
 	if !locale.Valid(c.Language) {
 		return fmt.Errorf("无效的界面语言: %s", c.Language)
+	}
+	if c.Theme == "" {
+		c.Theme = ThemeSystem
+	} else if !ValidTheme(c.Theme) {
+		return fmt.Errorf("无效的主题外观: %s", c.Theme)
 	}
 	if !ValidInterval(c.IntervalSeconds) {
 		return fmt.Errorf("刷新间隔只能为 1、2、5 秒")

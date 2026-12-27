@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  test-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,68 +17,60 @@ jobs:
         with:
           go-version: '1.24.x'
           cache: false
-      - name: Validate
+      - name: Validate Windows build and tests
         shell: pwsh
         run: ./scripts/verify.ps1
 
-  build:
-    needs: test
+  build-windows:
+    needs: test-windows
     runs-on: ubuntu-latest
-    strategy:
-      matrix:
-        arch: [amd64, arm64]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: '1.24.x'
           cache: false
-      - name: Cross-compile Windows single executable
+      - name: Build Windows amd64 and arm64 packages
         env:
-          CGO_ENABLED: '0'
-          GOOS: windows
-          GOARCH: ${{ matrix.arch }}
-          RELEASE_VERSION: ${{ github.ref_name }}
-          RELEASE_ARCH: ${{ matrix.arch }}
+          RELEASE_REF: ${{ github.ref_name }}
         run: |
-          mkdir -p dist
-          go build -trimpath -ldflags "-s -w -H=windowsgui -X main.version=$RELEASE_VERSION" -o "dist/Samuel.exe" ./cmd/pulsebar
-      - name: Bundle documentation
-        env:
-          RELEASE_VERSION: ${{ github.ref_name }}
-          RELEASE_ARCH: ${{ matrix.arch }}
-        run: |
-          cp README.md LICENSE assets/Samuel.ico dist/
-          cp -r docs dist/
-          mkdir -p dist/assets
-          cp assets/fluent-*.png dist/assets/
-          cp assets/capitalization-*.png dist/assets/
-          cp assets/valuation-*.png dist/assets/
-          cd dist
-          zip -r "Samuel-$RELEASE_VERSION-windows-$RELEASE_ARCH.zip" Samuel.exe Samuel.ico README.md LICENSE docs assets
+          version="1.1.3"
+          if [[ "$RELEASE_REF" == v* ]]; then version="${RELEASE_REF#v}"; fi
+          bash scripts/build-windows.sh "$version"
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-${{ matrix.arch }}
-          path: dist/*.zip
-          retention-days: 7
+          name: Samuel-Finance-windows
+          path: dist/Samuel-Finance-*-windows-*.zip
+          if-no-files-found: error
 
   publish:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: release
           merge-multiple: true
-      - name: Checksums and GitHub Release
+      - name: Publish Windows GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then exit 0; fi
           cd release
           sha256sum *.zip > SHA256SUMS.txt
-          gh release create "$RELEASE_TAG" *.zip SHA256SUMS.txt --verify-tag --generate-notes --title "Samuel $RELEASE_TAG"
+          notes="../docs/releases/${RELEASE_TAG}.md"
+          if [[ -f "$notes" ]]; then
+            gh release create "$RELEASE_TAG" *.zip SHA256SUMS.txt \
+              --verify-tag --latest --title "Samuel Finance Windows ${RELEASE_TAG}" \
+              --notes-file "$notes"
+          else
+            gh release create "$RELEASE_TAG" *.zip SHA256SUMS.txt \
+              --verify-tag --latest --title "Samuel Finance Windows ${RELEASE_TAG}" \
+              --generate-notes
+          fi

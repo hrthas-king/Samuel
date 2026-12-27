@@ -35,6 +35,21 @@ func fluentColors(dark bool) fluentPalette {
 	return fluentPalette{colorRef(249, 249, 249), colorRef(255, 255, 255), colorRef(235, 235, 235), colorRef(218, 218, 218), colorRef(27, 27, 27), colorRef(105, 105, 105), colorRef(0, 103, 192), colorRef(255, 255, 255), colorRef(196, 43, 28), false, false}
 }
 
+func themeFluentColors(theme string) fluentPalette {
+	p := systemFluentColors()
+	if p.nativeMenu {
+		return p
+	}
+	switch theme {
+	case "light":
+		return fluentColors(false)
+	case "dark":
+		return fluentColors(true)
+	default:
+		return p
+	}
+}
+
 func systemFluentColors() fluentPalette {
 	light, size := uint32(1), uint32(4)
 	key := winapi.UTF16(`Software\Microsoft\Windows\CurrentVersion\Themes\Personalize`)
@@ -104,18 +119,19 @@ func (v *fluentVisuals) close() {
 	}
 }
 
-func applyFluentFrame(hwnd uintptr, p fluentPalette) {
+func applyFluentFrame(hwnd uintptr, p fluentPalette) bool {
 	if fluentDWM.Find() != nil {
-		return
+		return false
 	}
 	corner, dark := uint32(2), uint32(0)
 	if p.dark {
 		dark = 1
 	}
-	fluentDWM.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), 4)
+	status, _, _ := fluentDWM.Call(hwnd, 33, uintptr(unsafe.Pointer(&corner)), 4)
 	fluentDWM.Call(hwnd, 20, uintptr(unsafe.Pointer(&dark)), 4)
 	border := uint32(p.border)
 	fluentDWM.Call(hwnd, 34, uintptr(unsafe.Pointer(&border)), 4)
+	return int32(status) >= 0
 }
 
 func fluentBox(dc uintptr, bounds rect, radius int32, fill, border uintptr) {

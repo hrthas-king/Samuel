@@ -147,3 +147,22 @@ func TestShenzhenETFsDisplayThreeDecimalPrices(t *testing.T) {
 		t.Fatalf("existing ETF precision changed: %q", got)
 	}
 }
+
+func TestGroupShortLabels(t *testing.T) {
+	if got := groupShortLabel("zh-CN", market.GroupByID(market.GroupVOOQQQ)); got != "VOO/QQQ" {
+		t.Fatalf("voo_qqq short label = %q", got)
+	}
+	if got := groupShortLabel("zh-CN", market.GroupByID(market.GroupEUIndices)); got != "CAC40/DAX" {
+		t.Fatalf("eu_indices zh short label = %q", got)
+	}
+	if got := groupShortLabel("en", market.GroupByID(market.GroupEUIndices)); got != "CAC40/DAX" {
+		t.Fatalf("eu_indices en short label = %q", got)
+	}
+	if got := groupShortLabel("en", market.GroupByID(market.GroupAsiaIndices)); got != "N225/KOSPI" {
+		t.Fatalf("asia_indices en short label = %q", got)
+	}
+	custom := market.GroupSpec{ID: "custom:AAPL:MSFT", MenuLabel: "AAPL / MSFT"}
+	if got := groupShortLabel("zh-CN", custom); got != "AAPL/MSFT" {
+		t.Fatalf("custom short label = %q", got)
+	}
+}
