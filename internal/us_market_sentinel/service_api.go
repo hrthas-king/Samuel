@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/hrthas-king/Samuel/internal/bjtime"
@@ -123,6 +124,9 @@ func RunMacro(ctx context.Context, style string, force bool, progressPath string
 	defer client.CloseIdleConnections()
 	f := Fetcher{Client: client, Dir: dir, FREDKey: env["FRED_API_KEY"], Now: bjtime.Now().UTC(), Force: force}
 	model := configuredModel(client, env)
+	if model == nil {
+		return Result{}, errors.New("尚未配置 AI 模型（已禁止纯量化降级），请在「数据与模型设置」中选择 API 或本地 CLI 模型")
+	}
 	var progress *cliProgress
 	if cli, ok := model.(CLIModel); ok && progressPath != "" {
 		file, err := os.OpenFile(progressPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
@@ -134,16 +138,15 @@ func RunMacro(ctx context.Context, style string, force bool, progressPath string
 		cli.progress = progress
 		model = cli
 	}
-	r, saveErr := runToday(ctx, f, style, model)
+	r, saveErr := runTodayWithPolicy(ctx, f, style, model, true)
 	if r.Signal == "" {
+		if saveErr != nil {
+			progress.line("AI 宏观研判失败（已禁止降级为纯量化）：" + saveErr.Error())
+		}
 		return Result{}, saveErr
 	}
 	if saveErr == nil {
-		if r.Mode == "llm" {
-			progress.line("AI 研判完成，报告已保存 / AI report saved")
-		} else {
-			progress.line("AI 未完成，已保存量化结果 / Quantitative result saved")
-		}
+		progress.line("AI 研判完成，报告已保存 / AI report saved")
 	}
 	return r, saveErr
 }
@@ -194,6 +197,9 @@ func RunPortfolioAI(ctx context.Context, force bool, progressPath string, stages
 	defer client.CloseIdleConnections()
 	f := Fetcher{Client: client, Dir: dir, FREDKey: env["FRED_API_KEY"], Now: bjtime.Now().UTC(), Force: force}
 	model := configuredModel(client, env)
+	if model == nil {
+		return PortfolioAIResult{}, errors.New("尚未配置 AI 模型（已禁止纯量化降级），请在「数据与模型设置」中选择 API 或本地 CLI 模型")
+	}
 	label := modelDisplayLabel(env)
 	var progress *cliProgress
 	if progressPath != "" {
@@ -218,13 +224,17 @@ func RunPortfolioAI(ctx context.Context, force bool, progressPath string, stages
 	}
 	in := collectPortfolioAIDossier(ctx, f, snap, today, batch, evalWarn, progress)
 	res := analyzePortfolioAI(ctx, in, model, label, progress)
+	if res.AnalysisMode != "llm" {
+		detail := strings.Join(res.Guards, "；")
+		if detail == "" {
+			detail = "模型未返回有效报告"
+		}
+		progress.line("AI 持仓分析失败（已禁止降级为纯量化）：" + detail)
+		return PortfolioAIResult{}, fmt.Errorf("AI 持仓分析未完成（已禁止纯量化降级）：%s", detail)
+	}
 	saveErr := atomicJSON(portfolioAIReportPath(dir), res)
 	if saveErr == nil {
-		if res.AnalysisMode == "llm" {
-			progress.line("AI 持仓分析已完成 / Portfolio AI analysis saved")
-		} else {
-			progress.line("已完成量化数据收集（AI 未完成） / Quantitative dossier ready (LLM degraded)")
-		}
+		progress.line("AI 持仓分析已完成 / Portfolio AI analysis saved")
 	}
 	sort.Strings(res.Guards)
 	return res, saveErr

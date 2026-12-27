@@ -52,8 +52,9 @@ func (c CLIModel) executable() (string, error) {
 }
 
 const (
-	cliOutputLimit    = 192 << 10
+	cliOutputLimit    = 512 << 10
 	cliModelListLimit = 4 << 20
+	cliStderrLimit    = 4 << 10
 )
 
 // Drain all output to avoid blocking the child, keeping only up to the size limit.
@@ -143,7 +144,7 @@ func (c CLIModel) completeMessages(ctx context.Context, messages []message) ([]b
 			} `json:"message"`
 		}
 		envelope.Event = "user"
-		envelope.Message.Content = string(payload)
+		envelope.Message.Content = formatAgyPrompt(messages)
 		line, err := json.Marshal(envelope)
 		if err != nil {
 			return nil, err
@@ -177,7 +178,8 @@ func (c CLIModel) completeMessages(ctx context.Context, messages []message) ([]b
 	default:
 		cmd.Stdout = io.Discard
 	}
-	cmd.Stderr = io.Discard // model/tool diagnostics may contain credentials or the entire prompt
+	stderrBuf := cliOutput{limit: cliStderrLimit}
+	cmd.Stderr = &stderrBuf
 	cmd.Env = cliEnv(path)
 	configureCLIProcess(cmd)
 	cmd.WaitDelay = 2 * time.Second
@@ -203,12 +205,18 @@ func (c CLIModel) completeMessages(ctx context.Context, messages []message) ([]b
 		if err == nil && c.Tool != "codex" {
 			return body, parseErr
 		}
+		if parseErr != nil && !errors.Is(parseErr, errModelEnvelope) {
+			return nil, parseErr
+		}
 	} else {
 		err = cmd.Run()
 	}
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, fmt.Errorf("%s 研判超时或已取消：%w", c.Tool, ctx.Err())
+		}
+		if detail := summarizeCLIErr(stderrBuf.body.String()); detail != "" {
+			return nil, fmt.Errorf("%s 调用失败：%s", c.Tool, detail)
 		}
 		return nil, fmt.Errorf("%s 调用失败，请在终端检查 CLI 版本、登录状态与账户额度", c.Tool)
 	}
@@ -251,40 +259,143 @@ func cliEnv(path string) []string {
 	return append(env, "PATH="+strings.Join(paths, string(os.PathListSeparator)))
 }
 
+func formatAgyPrompt(messages []message) string {
+	var b strings.Builder
+	b.WriteString("【严格执行约束】你正在非交互式单轮 JSON 报告模式中运行。禁止调用任何工具（严禁使用命令、搜索、浏览器、读/写文件或子代理）。请仅基于下方提供的实时数据，直接输出唯一一个合法的 JSON 对象，不要附加任何解释或 Markdown 代码块。\n\n")
+	for _, m := range messages {
+		role := strings.TrimSpace(m.Role)
+		content := strings.TrimSpace(m.Content)
+		if content == "" {
+			continue
+		}
+		switch role {
+		case "system":
+			b.WriteString("=== System Instructions ===\n")
+		case "user":
+			b.WriteString("=== User Data & Request ===\n")
+		default:
+			b.WriteString("=== " + role + " ===\n")
+		}
+		b.WriteString(content)
+		b.WriteString("\n\n")
+	}
+	return b.String()
+}
+
+func summarizeCLIErr(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	lines := strings.Split(raw, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := strings.TrimSpace(lines[i])
+		if line == "" {
+			continue
+		}
+		// Never expose lines that might echo secrets or prompt blobs.
+		lower := strings.ToLower(line)
+		if strings.Contains(lower, "api_key") || strings.Contains(lower, "authorization") || strings.Contains(lower, "bearer ") {
+			continue
+		}
+		return cleanText(line, 200)
+	}
+	return ""
+}
+
 func parseAgyStreamJSON(r io.Reader, progress *cliProgress) ([]byte, error) {
 	scanner := cliJSONScanner(r)
+	startedThinking := false
 	startedResponse := false
+	var streamedResponse bytes.Buffer
 	for scanner.Scan() {
 		var ev struct {
 			Event string `json:"event"`
-			Step  *struct {
-				Type string `json:"step_type"`
+			Init  *struct {
+				Model string `json:"model"`
+			} `json:"init"`
+			Step *struct {
+				Type            string  `json:"step_type"`
+				State           string  `json:"state"`
+				TextDelta       string  `json:"text_delta"`
+				ThoughtDelta    string  `json:"thought_delta"`
+				DurationSeconds float64 `json:"duration_seconds"`
 			} `json:"step_update"`
 			Result *struct {
-				Status   string `json:"status"`
-				Response string `json:"response"`
+				Status          string          `json:"status"`
+				Response        string          `json:"response"`
+				Error           string          `json:"error"`
+				StructuredOut   json.RawMessage `json:"structured_output"`
+				DurationSeconds float64         `json:"duration_seconds"`
+				Usage           *struct {
+					InputTokens    int `json:"input_tokens"`
+					OutputTokens   int `json:"output_tokens"`
+					ThinkingTokens int `json:"thinking_tokens"`
+					TotalTokens    int `json:"total_tokens"`
+				} `json:"usage"`
 			} `json:"result"`
 		}
 		if json.Unmarshal(scanner.Bytes(), &ev) != nil {
 			continue
 		}
 		if ev.Event == "init" {
-			progress.line("Antigravity 会话已就绪 / Antigravity session ready")
+			if ev.Init != nil && ev.Init.Model != "" {
+				progress.line(fmt.Sprintf("Antigravity 会话已就绪（模型: %s） / Antigravity session ready", ev.Init.Model))
+			} else {
+				progress.line("Antigravity 会话已就绪 / Antigravity session ready")
+			}
 		}
-		if ev.Event == "step_update" && ev.Step != nil && ev.Step.Type == "agent_response" && !startedResponse {
-			progress.line("模型开始返回输出 / Model response started")
-			startedResponse = true
+		if ev.Event == "step_update" && ev.Step != nil {
+			if ev.Step.ThoughtDelta != "" {
+				if !startedThinking {
+					progress.line("模型深度思考中… / Model reasoning in progress…")
+					startedThinking = true
+				}
+				progress.reasoning(ev.Step.ThoughtDelta)
+			}
+			if ev.Step.Type == "agent_response" {
+				if !startedResponse {
+					progress.line("模型开始返回输出 / Model response started")
+					startedResponse = true
+				}
+				if ev.Step.TextDelta != "" && streamedResponse.Len()+len(ev.Step.TextDelta) <= cliOutputLimit {
+					streamedResponse.WriteString(ev.Step.TextDelta)
+				}
+			}
 		}
 		if ev.Event == "result" && ev.Result != nil {
-			if ev.Result.Status != "SUCCESS" || len(ev.Result.Response) == 0 || len(ev.Result.Response) > cliOutputLimit {
+			if ev.Result.Usage != nil && ev.Result.Usage.TotalTokens > 0 {
+				progress.line(fmt.Sprintf("模型完成响应 · 耗时 %.1fs · tokens: in=%d out=%d think=%d",
+					ev.Result.DurationSeconds,
+					ev.Result.Usage.InputTokens,
+					ev.Result.Usage.OutputTokens,
+					ev.Result.Usage.ThinkingTokens))
+			}
+			if ev.Result.Status != "SUCCESS" {
+				if msg := strings.TrimSpace(ev.Result.Error); msg != "" {
+					return nil, fmt.Errorf("agy 返回错误 (%s): %s", ev.Result.Status, cleanText(msg, 240))
+				}
+				return nil, fmt.Errorf("agy 未完成响应 (status=%s)", ev.Result.Status)
+			}
+			rawResp := ev.Result.Response
+			if strings.TrimSpace(rawResp) == "" && len(ev.Result.StructuredOut) > 0 {
+				rawResp = string(ev.Result.StructuredOut)
+			}
+			if strings.TrimSpace(rawResp) == "" && streamedResponse.Len() > 0 {
+				rawResp = streamedResponse.String()
+			}
+			if len(rawResp) == 0 || len(rawResp) > cliOutputLimit {
 				return nil, errModelEnvelope
 			}
-			body := stripCodeFence([]byte(ev.Result.Response))
+			body := extractJSONObject(stripCodeFence([]byte(rawResp)))
 			if len(body) == 0 {
 				return nil, errModelEnvelope
 			}
 			return body, nil
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		return nil, fmt.Errorf("读取 agy 输出流失败: %w", err)
 	}
 	return nil, errModelEnvelope
 }

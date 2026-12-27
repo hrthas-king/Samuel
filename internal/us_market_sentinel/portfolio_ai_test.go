@@ -155,3 +155,27 @@ func TestPortfolioAITodayUsesCalendarReturnAndPreservesMissingData(t *testing.T)
 		t.Fatalf("a tracking anchor must not be reported as calendar-day data: %+v", got)
 	}
 }
+
+func TestParseAgyStreamJSONExtractsResponseErrorsAndUsage(t *testing.T) {
+	stream := strings.Join([]string{
+		`{"event":"init","init":{"model":"claude-opus-5-5-high"}}`,
+		`{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"{\"ok\":true}"}}`,
+		"{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"说明文字\\n```json\\n{\\\"ok\\\":true}\\n```\",\"duration_seconds\":12.3,\"usage\":{\"input_tokens\":1000,\"output_tokens\":200,\"thinking_tokens\":50,\"total_tokens\":1250}}}",
+	}, "\n")
+	var logBuf strings.Builder
+	body, err := parseAgyStreamJSON(strings.NewReader(stream), &cliProgress{output: &logBuf})
+	if err != nil {
+		t.Fatalf("parseAgyStreamJSON failed: %v", err)
+	}
+	if string(body) != `{"ok":true}` {
+		t.Fatalf("unexpected extracted JSON: %q", string(body))
+	}
+	if !strings.Contains(logBuf.String(), "claude-opus-5-5-high") || !strings.Contains(logBuf.String(), "in=1000 out=200 think=50") {
+		t.Fatalf("missing progress details: %q", logBuf.String())
+	}
+
+	errStream := `{"event":"result","result":{"status":"ERROR","error":"quota exceeded"}}` + "\n"
+	if _, err := parseAgyStreamJSON(strings.NewReader(errStream), nil); err == nil || !strings.Contains(err.Error(), "quota exceeded") {
+		t.Fatalf("expected error detail from agy result, got %v", err)
+	}
+}

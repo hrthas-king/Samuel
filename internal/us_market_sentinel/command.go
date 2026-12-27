@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/hrthas-king/Samuel/internal/bjtime"
@@ -19,8 +20,15 @@ import (
 )
 
 func runToday(ctx context.Context, f Fetcher, style string, model Model) (Result, error) {
+	return runTodayWithPolicy(ctx, f, style, model, false)
+}
+
+func runTodayWithPolicy(ctx context.Context, f Fetcher, style string, model Model, requireLLM bool) (Result, error) {
 	if style != Left && style != Right {
 		return Result{}, errors.New("策略必须为 left_dca 或 right_confirm")
+	}
+	if requireLLM && model == nil {
+		return Result{}, errors.New("尚未配置 AI 模型（已禁止纯量化降级），请在「数据与模型设置」中选择 API 或本地 CLI 模型")
 	}
 	store := Store{f.Dir}
 	unlock, err := store.lock(ctx, style)
@@ -106,6 +114,16 @@ func runToday(ctx context.Context, f Fetcher, style string, model Model) (Result
 	out := analyze(ctx, in, model)
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
+	}
+	if requireLLM && out.Mode != "llm" {
+		reason := "模型未返回有效研判结果"
+		for _, w := range out.Warnings {
+			if strings.Contains(w, "LLM 已降级") {
+				reason = strings.TrimPrefix(w, "LLM 已降级为纯量化报告：")
+				break
+			}
+		}
+		return Result{}, fmt.Errorf("AI 宏观研判未完成（已禁止纯量化降级）：%s", reason)
 	}
 	return out, store.save(in, out)
 }
@@ -193,6 +211,9 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		return err
 	}
 	model := configuredModel(client, env)
+	if model == nil {
+		return errors.New("尚未配置 AI 模型（已禁止纯量化降级），请在「数据与模型设置」中选择 API 或本地 CLI 模型")
+	}
 	var progress *cliProgress
 	if cli, ok := model.(CLIModel); ok && progressPath != "" {
 		file, err := os.OpenFile(progressPath, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0600)
@@ -204,16 +225,15 @@ func Command(ctx context.Context, args []string, stdout, stderr io.Writer) error
 		cli.progress = progress
 		model = cli
 	}
-	r, saveErr := runToday(ctx, f, style, model)
+	r, saveErr := runTodayWithPolicy(ctx, f, style, model, true)
 	if r.Signal == "" {
+		if saveErr != nil {
+			progress.line("AI 宏观研判失败（已禁止降级为纯量化）：" + saveErr.Error())
+		}
 		return saveErr
 	}
 	if saveErr == nil {
-		if r.Mode == "llm" {
-			progress.line("AI 研判完成，报告已保存 / AI report saved")
-		} else {
-			progress.line("AI 未完成，已保存量化结果 / Quantitative result saved")
-		}
+		progress.line("AI 研判完成，报告已保存 / AI report saved")
 	}
 	for _, change := range r.Guards {
 		fmt.Fprintln(stderr, change)

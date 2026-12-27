@@ -610,8 +610,8 @@ func decodePortfolioAIReport(raw []byte) (PortfolioAIReport, error) {
 		strings.TrimSpace(r.FutureOutlook.ShortTerm) == "" || strings.TrimSpace(r.FutureOutlook.MediumTerm) == "" {
 		return r, errors.New("核心分析段落不能为空")
 	}
-	if len([]rune(r.ExecutiveSummary)) > 700 {
-		return r, errors.New("executive_summary 过长（超过 700 字）")
+	if len([]rune(r.ExecutiveSummary)) > 1500 {
+		return r, errors.New("executive_summary 过长（超过 1500 字）")
 	}
 	for i := range r.HoldingAnalyses {
 		h := &r.HoldingAnalyses[i]
@@ -851,20 +851,20 @@ func analyzePortfolioAI(ctx context.Context, in PortfolioAIInput, model Model, m
 	} else if completer, ok := model.(interface {
 		completeMessages(ctx context.Context, messages []message) ([]byte, error)
 	}); ok {
-		timeout, totalTimeout := 45*time.Second, 180*time.Second
+		timeout, totalTimeout := 60*time.Second, 240*time.Second
 		if cli, local := model.(CLIModel); local {
-			timeout = 120 * time.Second
+			timeout, totalTimeout = 5*time.Minute, 12*time.Minute
 			if cli.Tool == "agy" {
-				timeout, totalTimeout = 4*time.Minute, 5*time.Minute
+				timeout, totalTimeout = 10*time.Minute, 20*time.Minute
 			}
 		}
 		total, stop := context.WithTimeout(ctx, totalTimeout)
 		defer stop()
-		for attempt := 0; attempt < 2; attempt++ {
+		for attempt := 0; attempt < 3; attempt++ {
 			if attempt == 0 {
 				progress.line("正在调用模型生成持仓与宏观深度分析… / Calling AI model for portfolio & macro analysis…")
 			} else {
-				progress.line("正在校验并修复 AI 报告格式… / Retrying AI output formatting…")
+				progress.line(fmt.Sprintf("正在进行第 %d/3 次 AI 研判重试… / Retrying AI analysis (%d/3)…", attempt+1, attempt+1))
 			}
 			msgs, mErr := portfolioAIMessages(in, reason)
 			if mErr != nil {
@@ -876,10 +876,10 @@ func analyzePortfolioAI(ctx context.Context, in PortfolioAIInput, model Model, m
 			cancel()
 			if err != nil {
 				reason = err.Error()
-				if errors.Is(err, errModelEnvelope) {
-					continue
+				if ctx.Err() != nil {
+					break
 				}
-				break
+				continue
 			}
 			parsed, err := decodePortfolioAIReport(body)
 			if err == nil {
@@ -1001,6 +1001,9 @@ func portfolioAICommand(ctx context.Context, dir string, args []string, stdout, 
 		}
 	}
 
+	if model == nil {
+		return errors.New("尚未配置 AI 模型（已禁止纯量化降级），请在「数据与模型设置」中选择 API 或本地 CLI 模型")
+	}
 	progress.line("正在读取实时持仓账本并同步报价… / Loading live portfolio snapshot…")
 	snap, today, batch, evalWarn := evaluateCurrentPortfolio(ctx)
 	if snap.LoadError != "" {
@@ -1011,13 +1014,17 @@ func portfolioAICommand(ctx context.Context, dir string, args []string, stdout, 
 	}
 	in := collectPortfolioAIDossier(ctx, f, snap, today, batch, evalWarn, progress)
 	res := analyzePortfolioAI(ctx, in, model, label, progress)
+	if res.AnalysisMode != "llm" {
+		detail := strings.Join(res.Guards, "；")
+		if detail == "" {
+			detail = "模型未返回有效报告"
+		}
+		progress.line("AI 分析失败（已禁止降级为纯量化）：" + detail)
+		return fmt.Errorf("AI 持仓分析未完成（已禁止纯量化降级）：%s", detail)
+	}
 	saveErr := atomicJSON(reportPath, res)
 	if saveErr == nil {
-		if res.AnalysisMode == "llm" {
-			progress.line("AI 持仓分析已完成 / Portfolio AI analysis saved")
-		} else {
-			progress.line("已完成量化数据收集（AI 未完成） / Quantitative dossier ready (LLM degraded)")
-		}
+		progress.line("AI 持仓分析已完成 / Portfolio AI analysis saved")
 	}
 	sort.Strings(res.Guards)
 	for _, g := range res.Guards {
