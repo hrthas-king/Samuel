@@ -1,5 +1,5 @@
 param(
-    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.+_-]*$')][string]$Version = '1.1.3',
+    [ValidatePattern('^[A-Za-z0-9][A-Za-z0-9.+_-]*$')][string]$Version = '1.1.4',
     [string]$Go = 'go'
 )
 $ErrorActionPreference = 'Stop'

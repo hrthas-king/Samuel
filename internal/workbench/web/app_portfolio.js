@@ -2,6 +2,7 @@
 (function () {
   const A = () => window.SamuelApp;
   let lastRenderSig = '';
+  let searchTimer = null;
 
   function portfolioSignature(snap, S, app) {
     if (!snap) return 'null';
@@ -22,7 +23,7 @@
       perfTodayPnl: lastToday ? lastToday.periodPnlCny : null,
       perfDailyLen: snap.performance && snap.performance.daily ? snap.performance.daily.length : 0,
       lang: S.frame ? S.frame.language : '',
-      theme: S.frame ? S.frame.theme : '',
+      theme: app.resolvedTheme(),
       upIsRed: app.upIsRed(),
       hideAmounts: S.hideAmounts,
       portAccount: S.portAccount,
@@ -31,6 +32,84 @@
       curveMetric: S.curveMetric,
       curveScope: S.curveScope,
     });
+  }
+
+  function filterPositions(snap, S) {
+    return (snap.positions || []).filter((p) => {
+      if (S.portAccount && p.account !== S.portAccount) return false;
+      if (S.portSearch) {
+        const q = S.portSearch.toLowerCase();
+        const hay = `${p.name} ${p.code} ${p.symbol} ${p.account} ${p.benchmarkSymbol || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }
+
+  function renderHoldingsRowsHTML(positions, app) {
+    const { esc, tr, fmtAmt, fmtPct, pVal, pnlClass, icon } = app;
+    if (!positions.length) {
+      return `<tr><td colspan="10" class="muted" style="text-align:center;padding:18px 10px">${tr('没有匹配的持仓记录', 'No matching holdings')}</td></tr>`;
+    }
+    return positions.map((p) => `
+      <tr>
+        <td>
+          <div style="font-weight:600">${esc(p.name)} <span class="subtle">${esc(p.code || p.symbol || '')}</span></div>
+          <div class="subtle">${esc(p.account)} · ${esc(p.market)} ${p.benchmarkSymbol ? `· <span class="accent-color">24×5 → ${esc(p.benchmarkSymbol)}</span>` : ''}</div>
+        </td>
+        <td><span class="badge ${p.valuationMode === 'benchmark' ? 'badge-purple' : p.valuationMode === 'snapshot' ? 'badge-orange' : 'badge-accent'}">${esc(p.valuationLabel || p.valuationMode)}</span></td>
+        <td class="r">${p.sharesKnown ? pVal(esc(p.sharesText)) : '<span class="orange-color">' + tr('待补', 'Pending') + '</span>'}</td>
+        <td class="r">
+          <div>${esc(p.latestPriceText || '—')}</div>
+          <div class="subtle ${pnlClass(p.quoteChangePct)}">${fmtPct(p.quoteChangePct, true)}</div>
+        </td>
+        <td class="r"><strong>${pVal(fmtAmt(p.marketValueCny))}</strong></td>
+        <td class="r">${pVal(fmtAmt(p.costCny))}</td>
+        <td class="r ${pnlClass(p.unrealizedCny)}">
+          <div><strong>${pVal(fmtAmt(p.unrealizedCny, true))}</strong></div>
+          <div class="subtle ${pnlClass(p.unrealizedPct)}">${fmtPct(p.unrealizedPct, true)}</div>
+        </td>
+        <td class="r ${pnlClass(p.dailyUnrealizedCny)}">${pVal(fmtAmt(p.dailyUnrealizedCny, true))}</td>
+        <td class="r">${p.weightPct !== undefined && p.weightPct !== null ? p.weightPct.toFixed(1) + '%' : '—'}</td>
+        <td class="r">
+          <div class="actions-cell">
+            <button type="button" class="btn btn-xs" data-act="supp" data-id="${esc(p.id)}">${tr('补录/基准', 'Edit/Track')}</button>
+            ${p.canSplit ? `<button type="button" class="btn btn-xs" data-act="split" data-id="${esc(p.id)}">${tr('拆分', 'Split')}</button>` : ''}
+            <button type="button" class="btn btn-xs" data-act="trade" data-id="${esc(p.id)}">${tr('交易', 'Trade')}</button>
+            <button type="button" class="btn btn-xs btn-danger" data-act="del" data-id="${esc(p.id)}" aria-label="${esc(tr('删除持仓 ', 'Delete holding ') + p.name)}">${icon('close', 'icon-sm')}</button>
+          </div>
+        </td>
+      </tr>
+    `).join('');
+  }
+
+  function bindHoldingsRowActions(scopeEl, snap) {
+    if (!scopeEl) return;
+    scopeEl.querySelectorAll('[data-act]').forEach((b) => {
+      const pos = (snap.positions || []).find((x) => x.id === b.dataset.id);
+      if (!pos) return;
+      b.onclick = () => {
+        const act = b.dataset.act;
+        if (act === 'supp') openSupplementModal(pos);
+        else if (act === 'split') openSplitModal(pos);
+        else if (act === 'trade') openTransactionModal({ account: pos.account, market: pos.market, code: pos.code, name: pos.name, type: 'buy' });
+        else if (act === 'del') openDeletePositionModal(pos, snap);
+      };
+    });
+  }
+
+  function patchHoldingsTable(snap) {
+    const app = A();
+    const { state: S } = app;
+    const tbody = document.getElementById('port-holdings-tbody');
+    const countEl = document.getElementById('port-holdings-count');
+    if (!tbody || !snap) return false;
+    const positions = filterPositions(snap, S);
+    if (countEl) countEl.textContent = String(positions.length);
+    tbody.innerHTML = renderHoldingsRowsHTML(positions, app);
+    bindHoldingsRowActions(tbody, snap);
+    lastRenderSig = portfolioSignature(snap, S, app);
+    return true;
   }
 
   function onFrame() {
@@ -132,7 +211,7 @@
 
   function render(container) {
     const app = A();
-    const { state: S, esc, tr, fmtAmt, fmtPct, pVal, pnlClass } = app;
+    const { state: S, esc, tr, fmtAmt, fmtPct, pVal, pnlClass, icon } = app;
     const snap = S.frame && S.frame.portfolio;
     lastRenderSig = portfolioSignature(snap, S, app);
     if (!snap) {
@@ -142,15 +221,7 @@
 
     const sum = snap.summary || {};
     const accounts = snap.accounts || [];
-    const positions = (snap.positions || []).filter((p) => {
-      if (S.portAccount && p.account !== S.portAccount) return false;
-      if (S.portSearch) {
-        const q = S.portSearch.toLowerCase();
-        const hay = `${p.name} ${p.code} ${p.symbol} ${p.account} ${p.benchmarkSymbol || ''}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      return true;
-    });
+    const positions = filterPositions(snap, S);
     const cashRows = (snap.cashRows || []).filter((c) => !S.portAccount || c.account === S.portAccount);
 
     // Reconcile today's account return with today's intraday end point (1.6.6 + 1.1.1)
@@ -172,34 +243,34 @@
           ${snap.fx ? `<span class="badge badge-accent num">USD/CNY ${esc(snap.fx.rateText || fmtAmt(snap.fx.rate))}</span>` : ''}
         </div>
         <div class="toolbar">
-          <button class="btn btn-primary btn-sm" id="btn-port-ai">✨ ${tr('AI 总结', 'AI Summary')}</button>
-          <button class="btn btn-sm" id="btn-port-trade">+ ${tr('添加持仓 / 记交易', 'Add / Trade')}</button>
-          <button class="btn btn-sm" id="btn-port-ledger">📜 ${tr('资金流水', 'Transactions')}</button>
-          <button class="btn btn-sm" id="btn-port-opening">📥 ${tr('期初 / 导入', 'Opening / Import')}</button>
-          <button class="btn btn-sm" id="btn-port-export">📊 ${tr('导出 Excel', 'Export Excel')}</button>
-          <button class="btn btn-sm" id="btn-port-privacy" title="${tr('切换隐私金额隐藏', 'Toggle amount privacy')}">${S.hideAmounts ? '🙈 ' + tr('已隐藏', 'Hidden') : '👁 ' + tr('隐藏金额', 'Hide')}</button>
-          <button class="btn btn-sm" id="btn-port-book">📒 ${tr('记账', 'Bookkeeping')}</button>
-          <button class="btn btn-sm" id="btn-port-refresh">↻</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-port-ai">${icon('sparkles', 'icon-sm')} ${tr('AI 总结', 'AI Summary')}</button>
+          <button type="button" class="btn btn-sm" id="btn-port-trade">${icon('plus', 'icon-sm')} ${tr('添加持仓 / 记交易', 'Add / Trade')}</button>
+          <button type="button" class="btn btn-sm" id="btn-port-ledger">${icon('list', 'icon-sm')} ${tr('资金流水', 'Transactions')}</button>
+          <button type="button" class="btn btn-sm" id="btn-port-opening">${icon('upload', 'icon-sm')} ${tr('期初 / 导入', 'Opening / Import')}</button>
+          <button type="button" class="btn btn-sm" id="btn-port-export">${icon('table', 'icon-sm')} ${tr('导出 Excel', 'Export Excel')}</button>
+          <button type="button" class="btn btn-sm" id="btn-port-privacy" aria-pressed="${S.hideAmounts}" title="${tr('切换隐私金额隐藏', 'Toggle amount privacy')}">${S.hideAmounts ? icon('eyeOff', 'icon-sm') + ' ' + tr('已隐藏', 'Hidden') : icon('eye', 'icon-sm') + ' ' + tr('隐藏金额', 'Hide')}</button>
+          <button type="button" class="btn btn-sm" id="btn-port-book">${icon('book', 'icon-sm')} ${tr('记账', 'Bookkeeping')}</button>
+          <button type="button" class="btn btn-sm btn-icon" id="btn-port-refresh" title="${tr('刷新持仓与汇率', 'Refresh portfolio & FX')}" aria-label="${tr('刷新持仓与汇率', 'Refresh portfolio & FX')}">${icon('refresh', 'icon-sm')}</button>
         </div>
       </div>
 
       ${snap.loadError ? `
-        <div class="banner banner-err">
+        <div class="banner banner-err" role="alert">
           <span>${esc(snap.loadError)}</span>
-          <button class="btn btn-xs btn-danger" id="btn-reset-corrupt">${tr('备份原件并重置账本', 'Backup & Reset')}</button>
+          <button type="button" class="btn btn-xs btn-danger" id="btn-reset-corrupt">${tr('备份原件并重置账本', 'Backup & Reset')}</button>
         </div>` : ''}
       ${snap.historyError ? `
-        <div class="banner banner-warn">
+        <div class="banner banner-warn" role="status">
           <span>${esc(snap.historyError)}</span>
-          <button class="btn btn-xs" id="btn-reset-history">${tr('备份并重置收益历史', 'Reset History')}</button>
+          <button type="button" class="btn btn-xs" id="btn-reset-history">${tr('备份并重置收益历史', 'Reset History')}</button>
         </div>` : ''}
 
       <div class="summary-grid">
-        <div class="stat-card clickable" id="card-net-invested">
-          <div class="stat-label"><span>${tr('总投入资产 (累计净投入)', 'Net Invested')}</span><span class="subtle">✎</span></div>
+        <button type="button" class="stat-card stat-card-btn clickable" id="card-net-invested">
+          <div class="stat-label"><span>${tr('总投入资产 (累计净投入)', 'Net Invested')}</span><span class="subtle" aria-hidden="true">${icon('edit', 'icon-sm')}</span></div>
           <div class="stat-value">${sum.netInvestedKnown ? pVal('¥' + fmtAmt(sum.netInvestedCny)) : tr('待补录', 'Not set')}</div>
           <div class="stat-sub">${esc(sum.netInvestedStatus || tr('点击校正期初净投入', 'Click to edit'))}</div>
-        </div>
+        </button>
         <div class="stat-card highlight">
           <div class="stat-label"><span>${tr('当前总资产', 'Total Assets')}</span></div>
           <div class="stat-value">${pVal('¥' + fmtAmt(sum.totalAssetsCny ?? sum.valuedTotalAssetsCny))}</div>
@@ -229,11 +300,11 @@
 
       ${snap.isEmpty ? `
         <div class="card" style="text-align:center;padding:34px 20px">
-          <h3 style="margin-top:0">${tr('欢迎使用我的持仓账本', 'Welcome to My Portfolio')}</h3>
+          <h2 style="margin-top:0;font-size:1.0625rem">${tr('欢迎使用我的持仓账本', 'Welcome to My Portfolio')}</h2>
           <p class="muted">${tr('支持多账户高精度十进制核算、美股/A股实时折算人民币、场外基金 24×5 基准跟踪、时间加权收益曲线与一键导出 Excel。', 'High-precision multi-account ledger with live US/CN valuation, 24×5 OTC benchmark tracking, TWR return curve, and Excel export.')}</p>
-          <div style="display:flex;justify-content:center;gap:10px;margin-top:14px">
-            <button class="btn btn-primary" id="btn-empty-opening">${tr('录入期初持仓 / 现金', 'Add Opening Position / Cash')}</button>
-            <button class="btn" id="btn-empty-import">${tr('导入 JSON 快照', 'Import JSON Snapshot')}</button>
+          <div class="row-gap" style="justify-content:center;margin-top:14px">
+            <button type="button" class="btn btn-primary" id="btn-empty-opening">${tr('录入期初持仓 / 现金', 'Add Opening Position / Cash')}</button>
+            <button type="button" class="btn" id="btn-empty-import">${tr('导入 JSON 快照', 'Import JSON Snapshot')}</button>
           </div>
         </div>
       ` : `
@@ -241,11 +312,11 @@
 
         ${accounts.length >= 2 ? `
           <div class="card" style="padding:10px 14px">
-            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
-              <strong style="font-size:12.5px">${tr('账户分布', 'Accounts')}:</strong>
-              <button class="btn btn-xs ${S.portAccount === '' ? 'btn-primary' : ''}" data-acc="">${tr('全部', 'All')}</button>
+            <div class="row-gap">
+              <strong style="font-size:0.8125rem">${tr('账户分布', 'Accounts')}:</strong>
+              <button type="button" class="btn btn-xs ${S.portAccount === '' ? 'btn-primary' : ''}" aria-pressed="${S.portAccount === ''}" data-acc="">${tr('全部', 'All')}</button>
               ${accounts.map((a) => `
-                <button class="btn btn-xs ${S.portAccount === a.account ? 'btn-primary' : ''}" data-acc="${esc(a.account)}">
+                <button type="button" class="btn btn-xs ${S.portAccount === a.account ? 'btn-primary' : ''}" aria-pressed="${S.portAccount === a.account}" data-acc="${esc(a.account)}">
                   ${esc(a.account)} · ${pVal('¥' + fmtAmt(a.totalAssetsCny ?? a.valuedTotalAssetsCny))} (${a.weightPct ? a.weightPct.toFixed(1) + '%' : '—'})
                 </button>
               `).join('')}
@@ -255,16 +326,16 @@
 
         <div class="card">
           <div class="card-header">
-            <div style="display:flex;align-items:center;gap:10px">
-              <h3 class="card-title">${tr('持仓明细', 'Holdings')} (${positions.length})</h3>
-              <input type="text" id="port-search" placeholder="${tr('搜索标的/代码/账户/基准…', 'Filter holdings…')}" value="${esc(S.portSearch)}" style="width:200px;padding:4px 8px">
+            <div class="row-gap">
+              <h2 class="card-title">${tr('持仓明细', 'Holdings')} (<span id="port-holdings-count">${positions.length}</span>)</h2>
+              <input type="text" id="port-search" class="search-input" aria-label="${tr('搜索持仓标的、代码、账户或基准', 'Filter holdings')}" placeholder="${tr('搜索标的/代码/账户/基准…', 'Filter holdings…')}" value="${esc(S.portSearch)}">
             </div>
-            <div style="display:flex;align-items:center;gap:10px">
-              <span class="num" style="font-size:12.5px">
+            <div class="row-gap">
+              <span class="num" style="font-size:0.8125rem">
                 ${tr('今日账户收益', "Today's Account Return")}:
                 <strong class="${pnlClass(todayAccPnl)}">${pVal(fmtAmt(todayAccPnl, true))} (${fmtPct(todayAccPct, true)})</strong>
               </span>
-              <button class="btn btn-xs" id="btn-view-today-curve">${tr('查看今日分时', 'View Today Intraday')}</button>
+              <button type="button" class="btn btn-xs" id="btn-view-today-curve">${tr('查看今日分时', 'View Today Intraday')}</button>
             </div>
           </div>
           <div class="table-wrap">
@@ -283,42 +354,15 @@
                   <th class="r">${tr('操作', 'Actions')}</th>
                 </tr>
               </thead>
-              <tbody>
-                ${positions.map((p) => `
-                  <tr>
-                    <td>
-                      <div style="font-weight:600">${esc(p.name)} <span class="subtle">${esc(p.code || p.symbol || '')}</span></div>
-                      <div class="subtle">${esc(p.account)} · ${esc(p.market)} ${p.benchmarkSymbol ? `· <span class="accent-color">24×5 → ${esc(p.benchmarkSymbol)}</span>` : ''}</div>
-                    </td>
-                    <td><span class="badge ${p.valuationMode === 'benchmark' ? 'badge-purple' : p.valuationMode === 'snapshot' ? 'badge-orange' : 'badge-accent'}">${esc(p.valuationLabel || p.valuationMode)}</span></td>
-                    <td class="r">${p.sharesKnown ? pVal(esc(p.sharesText)) : '<span class="orange-color">' + tr('待补', 'Pending') + '</span>'}</td>
-                    <td class="r">
-                      <div>${esc(p.latestPriceText || '—')}</div>
-                      <div class="subtle ${pnlClass(p.quoteChangePct)}">${fmtPct(p.quoteChangePct, true)}</div>
-                    </td>
-                    <td class="r"><strong>${pVal(fmtAmt(p.marketValueCny))}</strong></td>
-                    <td class="r">${pVal(fmtAmt(p.costCny))}</td>
-                    <td class="r ${pnlClass(p.unrealizedCny)}">
-                      <div><strong>${pVal(fmtAmt(p.unrealizedCny, true))}</strong></div>
-                      <div class="subtle ${pnlClass(p.unrealizedPct)}">${fmtPct(p.unrealizedPct, true)}</div>
-                    </td>
-                    <td class="r ${pnlClass(p.dailyUnrealizedCny)}">${pVal(fmtAmt(p.dailyUnrealizedCny, true))}</td>
-                    <td class="r">${p.weightPct !== undefined && p.weightPct !== null ? p.weightPct.toFixed(1) + '%' : '—'}</td>
-                    <td class="r" style="white-space:nowrap">
-                      <button class="btn btn-xs" data-act="supp" data-id="${esc(p.id)}">${tr('补录/基准', 'Edit/Track')}</button>
-                      ${p.canSplit ? `<button class="btn btn-xs" data-act="split" data-id="${esc(p.id)}">${tr('拆分', 'Split')}</button>` : ''}
-                      <button class="btn btn-xs" data-act="trade" data-id="${esc(p.id)}">${tr('交易', 'Trade')}</button>
-                      <button class="btn btn-xs btn-danger" data-act="del" data-id="${esc(p.id)}">✕</button>
-                    </td>
-                  </tr>
-                `).join('')}
+              <tbody id="port-holdings-tbody">
+                ${renderHoldingsRowsHTML(positions, app)}
               </tbody>
             </table>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-header"><h3 class="card-title">${tr('账户现金明细', 'Cash Balances')}</h3></div>
+          <div class="card-header"><h2 class="card-title">${tr('账户现金明细', 'Cash Balances')}</h2></div>
           <div class="table-wrap">
             <table>
               <thead>
@@ -369,20 +413,30 @@
     document.getElementById('card-net-invested').onclick = () => openNetInvestedModal(sum);
 
     const rcBtn = document.getElementById('btn-reset-corrupt');
-    if (rcBtn) rcBtn.onclick = () => {
-      if (confirm(tr('将备份损坏原件并创建空账本，确认？', 'Backup corrupt file and reset ledger?'))) {
-        app.api('/api/portfolio/reset-corrupt', { body: {} }).then((r) => {
-          S.frame.portfolio = r.snapshot; render(container); app.toast(tr('已备份并重置', 'Backed up & reset'), 'ok');
-        }).catch((e) => app.toast(e.message, 'err'));
-      }
+    if (rcBtn) rcBtn.onclick = async () => {
+      const ok = await app.confirmModal({
+        title: tr('备份并重置持仓账本', 'Backup & Reset Portfolio Ledger'),
+        message: tr('将备份损坏原件并创建空账本，确认继续？', 'Backup corrupt file and create a new empty ledger?'),
+        confirmText: tr('备份并重置', 'Backup & Reset'),
+        danger: true,
+      });
+      if (!ok) return;
+      app.api('/api/portfolio/reset-corrupt', { body: {} }).then((r) => {
+        S.frame.portfolio = r.snapshot; render(container); app.toast(tr('已备份并重置', 'Backed up & reset'), 'ok');
+      }).catch((e) => app.toast(e.message, 'err'));
     };
     const rhBtn = document.getElementById('btn-reset-history');
-    if (rhBtn) rhBtn.onclick = () => {
-      if (confirm(tr('将备份损坏收益历史并重置，确认？', 'Backup corrupt history and reset?'))) {
-        app.api('/api/portfolio/reset-corrupt-history', { body: {} }).then((r) => {
-          S.frame.portfolio = r.snapshot; render(container); app.toast(tr('已重置历史', 'History reset'), 'ok');
-        }).catch((e) => app.toast(e.message, 'err'));
-      }
+    if (rhBtn) rhBtn.onclick = async () => {
+      const ok = await app.confirmModal({
+        title: tr('备份并重置收益历史', 'Backup & Reset Return History'),
+        message: tr('将备份损坏收益历史并重置，确认继续？', 'Backup corrupt history and reset?'),
+        confirmText: tr('备份并重置', 'Backup & Reset'),
+        danger: true,
+      });
+      if (!ok) return;
+      app.api('/api/portfolio/reset-corrupt-history', { body: {} }).then((r) => {
+        S.frame.portfolio = r.snapshot; render(container); app.toast(tr('已重置历史', 'History reset'), 'ok');
+      }).catch((e) => app.toast(e.message, 'err'));
     };
 
     if (snap.isEmpty) {
@@ -399,7 +453,14 @@
     });
     const searchEl = document.getElementById('port-search');
     if (searchEl) {
-      searchEl.oninput = (e) => { S.portSearch = e.target.value; render(container); };
+      searchEl.oninput = (e) => {
+        S.portSearch = e.target.value;
+        clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+          const latestSnap = S.frame && S.frame.portfolio;
+          if (!patchHoldingsTable(latestSnap)) render(container);
+        }, 180);
+      };
     }
     const todayBtn = document.getElementById('btn-view-today-curve');
     if (todayBtn) {
@@ -408,26 +469,15 @@
         S.curvePinned = null;
         S.curveHover = null;
         render(container);
-        const el = document.getElementById('curve-card');
-        if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        app.scrollIntoViewSafe(document.getElementById('curve-card'));
       };
     }
 
-    container.querySelectorAll('[data-act]').forEach((b) => {
-      const pos = (snap.positions || []).find((x) => x.id === b.dataset.id);
-      if (!pos) return;
-      b.onclick = () => {
-        const act = b.dataset.act;
-        if (act === 'supp') openSupplementModal(pos);
-        else if (act === 'split') openSplitModal(pos);
-        else if (act === 'trade') openTransactionModal({ account: pos.account, market: pos.market, code: pos.code, name: pos.name, type: 'buy' });
-        else if (act === 'del') openDeletePositionModal(pos, snap);
-      };
-    });
+    bindHoldingsRowActions(document.getElementById('port-holdings-tbody'), snap);
   }
 
   function renderReturnCurveCardHTML(snap) {
-    const { state: S, tr } = A();
+    const { state: S, tr, icon } = A();
     const perf = snap.performance;
     const intervals = [
       ['today', tr('分时(今日)', 'Today')],
@@ -446,24 +496,24 @@
     return `
       <div class="card" id="curve-card">
         <div class="card-header">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <h3 class="card-title">${tr('持仓收益曲线', 'Portfolio Return Curve')}</h3>
+          <div class="row-gap">
+            <h2 class="card-title">${tr('持仓收益曲线', 'Portfolio Return Curve')}</h2>
             <span class="badge badge-accent">${scopeLabel}</span>
-            <button class="btn btn-xs" id="btn-curve-info" title="${tr('口径切换与周/月明细', 'Scope & Weekly/Monthly drilldown')}">? ${tr('口径与明细', 'Scope & Details')}</button>
+            <button type="button" class="btn btn-xs" id="btn-curve-info" title="${tr('口径切换与周/月明细', 'Scope & Weekly/Monthly drilldown')}">${icon('info', 'icon-sm')} ${tr('口径与明细', 'Scope & Details')}</button>
           </div>
           <div class="toolbar">
-            <div class="segmented" id="curve-metric-seg">
-              ${metrics.map(([k, l]) => `<button class="seg-btn ${S.curveMetric === k ? 'active' : ''}" data-m="${k}">${l}</button>`).join('')}
+            <div class="segmented" id="curve-metric-seg" role="group" aria-label="${tr('收益指标', 'Curve Metric')}">
+              ${metrics.map(([k, l]) => `<button type="button" class="seg-btn ${S.curveMetric === k ? 'active' : ''}" aria-pressed="${S.curveMetric === k}" data-m="${k}">${l}</button>`).join('')}
             </div>
-            <div class="segmented" id="curve-interval-seg">
-              ${intervals.map(([k, l]) => `<button class="seg-btn ${S.curveInterval === k ? 'active' : ''}" data-i="${k}">${l}</button>`).join('')}
+            <div class="segmented" id="curve-interval-seg" role="group" aria-label="${tr('时间区间', 'Curve Interval')}">
+              ${intervals.map(([k, l]) => `<button type="button" class="seg-btn ${S.curveInterval === k ? 'active' : ''}" aria-pressed="${S.curveInterval === k}" data-i="${k}">${l}</button>`).join('')}
             </div>
           </div>
         </div>
         <div class="chart-readout" id="curve-readout">
-          <span>${perf ? tr('悬停或方向键查数 · 单击固定', 'Hover or use ←/→ keys · Click to pin') : tr('正在生成收益曲线…', 'Loading curve…')}</span>
+          <span>${perf ? tr('悬停、拖动或使用 ←/→ 方向键查数 · 单击固定', 'Hover, drag or use ←/→ keys · Click to pin') : tr('正在生成收益曲线…', 'Loading curve…')}</span>
         </div>
-        <div class="chart-box tall" tabindex="0" id="curve-box"><canvas id="portfolio-curve-canvas"></canvas></div>
+        <div class="chart-box tall" tabindex="0" id="curve-box" aria-label="${tr('持仓收益曲线图，使用左右方向键巡检数据点', 'Portfolio return curve chart, use left and right arrow keys to inspect points')}"><canvas id="portfolio-curve-canvas"></canvas></div>
       </div>
     `;
   }
@@ -490,9 +540,11 @@
       const shownIdx = idx !== null && series[idx] ? idx : (series.length ? series.length - 1 : -1);
       const item = shownIdx >= 0 ? series[shownIdx] : null;
       const readout = document.getElementById('curve-readout');
+      let ariaSummary = tr('持仓收益曲线图', 'Portfolio return curve chart');
       if (readout && item) {
         const pt = item.point;
         const ts = pt.valuedAt || item.label;
+        ariaSummary = `${ts} ${tr('收益率', 'Return')} ${fmtPct(item.returnPct, true)} ${tr('收益额', 'P&L')} ${pVal('¥' + fmtAmt(item.pnlCny, true))}`;
         readout.innerHTML = `
           <span>
             <strong>${esc(ts)}</strong>
@@ -513,46 +565,20 @@
         upIsRed: app.upIsRed(),
         hideAmounts: S.hideAmounts,
         activeIndex: idx,
+        ariaLabel: ariaSummary,
         emptyText: tr('暂无可核实的历史估值点', 'No verified valuation points yet'),
       });
     };
     draw();
 
-    let rafId = 0;
-    const scheduleDraw = () => {
-      if (rafId) return;
-      rafId = requestAnimationFrame(() => {
-        rafId = 0;
-        draw();
-      });
-    };
-    canvas.onmousemove = (ev) => {
-      if (!canvas._hitTest) return;
-      const nextIdx = canvas._hitTest(ev.clientX);
-      if (nextIdx === S.curveHover) return;
-      S.curveHover = nextIdx;
-      scheduleDraw();
-    };
-    canvas.onmouseleave = () => {
-      if (S.curveHover === null) return;
-      S.curveHover = null;
-      scheduleDraw();
-    };
-    canvas.onclick = (ev) => {
-      if (!canvas._hitTest) return;
-      const i = canvas._hitTest(ev.clientX);
-      S.curvePinned = S.curvePinned === i ? null : i;
-      scheduleDraw();
-    };
-    box.onkeydown = (ev) => {
-      if (!series.length) return;
-      if (ev.key === 'ArrowLeft' || ev.key === 'ArrowRight') {
-        ev.preventDefault();
-        const cur = S.curvePinned !== null ? S.curvePinned : series.length - 1;
-        S.curvePinned = ev.key === 'ArrowLeft' ? Math.max(0, cur - 1) : Math.min(series.length - 1, cur + 1);
-        draw();
-      }
-    };
+    window.SamuelCharts.bindChartInteraction(canvas, box, {
+      getHover: () => S.curveHover,
+      setHover: (v) => { S.curveHover = v; },
+      getPinned: () => S.curvePinned,
+      setPinned: (v) => { S.curvePinned = v; },
+      getCount: () => series.length,
+      onDraw: draw,
+    });
   }
 
   function openCurveInfoModal(perf, container) {
@@ -563,15 +589,15 @@
     app.openModal(`
       <div class="modal-head">
         <h3>${tr('收益曲线口径与自然周 / 自然月明细', 'Return Curve Scope & Weekly / Monthly Details')}</h3>
-        <button class="btn btn-ghost btn-sm" id="m-close">✕</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-icon" id="m-close">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-field" style="margin-bottom:12px">
-          <label>${tr('收益率核算口径', 'Return Calculation Basis')}</label>
-          <div class="segmented" id="scope-seg">
-            <button class="seg-btn ${S.curveScope === 'period' ? 'active' : ''}" data-s="period">${tr('所选区间 TWR', 'Interval TWR')}</button>
-            <button class="seg-btn ${S.curveScope === 'cumulative' ? 'active' : ''}" data-s="cumulative">${tr('建档以来 TWR', 'Inception TWR')}</button>
-            <button class="seg-btn ${S.curveScope === 'account' ? 'active' : ''}" data-s="account">${tr('账户累计 (同总盈亏卡)', 'Account Cumulative')}</button>
+          <label id="lbl-scope-seg">${tr('收益率核算口径', 'Return Calculation Basis')}</label>
+          <div class="segmented" id="scope-seg" role="group" aria-labelledby="lbl-scope-seg">
+            <button type="button" class="seg-btn ${S.curveScope === 'period' ? 'active' : ''}" aria-pressed="${S.curveScope === 'period'}" data-s="period">${tr('所选区间 TWR', 'Interval TWR')}</button>
+            <button type="button" class="seg-btn ${S.curveScope === 'cumulative' ? 'active' : ''}" aria-pressed="${S.curveScope === 'cumulative'}" data-s="cumulative">${tr('建档以来 TWR', 'Inception TWR')}</button>
+            <button type="button" class="seg-btn ${S.curveScope === 'account' ? 'active' : ''}" aria-pressed="${S.curveScope === 'account'}" data-s="account">${tr('账户累计 (同总盈亏卡)', 'Account Cumulative')}</button>
           </div>
           <p class="subtle" style="margin:6px 0 0">${tr('时间加权收益率 (TWR) 在外部出入金时点分段复合，剔除出入金规模干扰；缺少时点估值时回退 Modified Dietz 并标注估算。休市无流水沿用上一有效估值并标注「休市沿用」。账户累计与顶部「总盈亏」卡片使用同一估值与累计净投入。', 'TWR chains sub-periods across external cashflows (Modified Dietz fallback when intermediate valuation is absent). Account Cumulative matches the Total P&L card.')}</p>
         </div>
@@ -614,7 +640,7 @@
           </table>
         </div>
       </div>
-      <div class="modal-foot"><button class="btn btn-primary" id="m-ok">${tr('完成', 'Done')}</button></div>
+      <div class="modal-foot"><button type="button" class="btn btn-primary" id="m-ok">${tr('完成', 'Done')}</button></div>
     `, {
       wide: true,
       onMount(dlg) {
@@ -623,7 +649,11 @@
         dlg.querySelectorAll('#scope-seg .seg-btn').forEach((b) => {
           b.onclick = () => {
             S.curveScope = b.dataset.s;
-            dlg.querySelectorAll('#scope-seg .seg-btn').forEach((x) => x.classList.toggle('active', x === b));
+            dlg.querySelectorAll('#scope-seg .seg-btn').forEach((x) => {
+              const active = x === b;
+              x.classList.toggle('active', active);
+              x.setAttribute('aria-pressed', String(active));
+            });
             render(container);
           };
         });
@@ -644,12 +674,12 @@
     app.openModal(`
       <div class="modal-head">
         <h3>${editTx ? tr('编辑交易流水', 'Edit Transaction') : tr('添加持仓 / 记一笔交易', 'Record Portfolio Transaction')}</h3>
-        <button class="btn btn-ghost btn-sm" id="m-close">✕</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-icon" id="m-close">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-grid">
           <div class="form-field">
-            <label>${tr('交易类型', 'Type')}</label>
+            <label for="tx-type">${tr('交易类型', 'Type')}</label>
             <select id="tx-type" ${editTx ? 'disabled' : ''}>
               <option value="buy" ${txType === 'buy' ? 'selected' : ''}>${tr('买入 (buy)', 'Buy')}</option>
               <option value="sell" ${txType === 'sell' ? 'selected' : ''}>${tr('卖出 (sell)', 'Sell')}</option>
@@ -660,16 +690,16 @@
             </select>
           </div>
           <div class="form-field">
-            <label>${tr('账户名称', 'Account')}</label>
+            <label for="tx-account">${tr('账户名称', 'Account')}</label>
             <input type="text" id="tx-account" list="acc-list" value="${esc(defaultAcc)}">
             <datalist id="acc-list">${accounts.map((a) => `<option value="${esc(a)}">`).join('')}</datalist>
           </div>
           <div class="form-field">
-            <label>${tr('发生时间 (YYYY-MM-DD HH:MM)', 'Occurred At')}</label>
+            <label for="tx-time">${tr('发生时间 (YYYY-MM-DD HH:MM)', 'Occurred At')}</label>
             <input type="text" id="tx-time" value="${esc(editTx ? editTx.occurredAt : nowStr)}">
           </div>
           <div class="form-field">
-            <label>${tr('币种', 'Currency')}</label>
+            <label for="tx-currency">${tr('币种', 'Currency')}</label>
             <select id="tx-currency">
               <option value="CNY" ${(editTx?.currency || 'CNY') === 'CNY' ? 'selected' : ''}>CNY</option>
               <option value="USD" ${editTx?.currency === 'USD' ? 'selected' : ''}>USD</option>
@@ -677,7 +707,7 @@
           </div>
 
           <div class="form-field tx-sec">
-            <label>${tr('市场', 'Market')}</label>
+            <label for="tx-market">${tr('市场', 'Market')}</label>
             <select id="tx-market">
               <option value="US" ${(editTx?.market || prefill.market) === 'US' ? 'selected' : ''}>US (美股)</option>
               <option value="CN" ${(editTx?.market || prefill.market) === 'CN' ? 'selected' : ''}>CN (A股/场内ETF)</option>
@@ -685,52 +715,52 @@
             </select>
           </div>
           <div class="form-field tx-sec">
-            <label>${tr('证券代码', 'Code / Ticker')} <button type="button" class="btn btn-xs" id="btn-tx-lookup" style="margin-left:6px">${tr('查实时价与汇率', 'Lookup Quote & FX')}</button></label>
+            <label for="tx-code">${tr('证券代码', 'Code / Ticker')} <button type="button" class="btn btn-xs" id="btn-tx-lookup" style="margin-left:6px">${tr('查实时价与汇率', 'Lookup Quote & FX')}</button></label>
             <input type="text" id="tx-code" value="${esc(editTx?.code || prefill.code || '')}" placeholder="NVDA / 159632">
           </div>
           <div class="form-field tx-sec full">
-            <label>${tr('标的名称', 'Asset Name')}</label>
+            <label for="tx-name">${tr('标的名称', 'Asset Name')}</label>
             <input type="text" id="tx-name" value="${esc(editTx?.name || prefill.name || '')}">
           </div>
           <div class="form-field tx-trade">
-            <label>${tr('数量 (份额)', 'Quantity')}</label>
+            <label for="tx-qty">${tr('数量 (份额)', 'Quantity')}</label>
             <input type="text" id="tx-qty" value="${esc(editTx?.quantity ?? '')}">
           </div>
           <div class="form-field tx-trade">
-            <label>${tr('成交单价', 'Price')}</label>
+            <label for="tx-price">${tr('成交单价', 'Price')}</label>
             <input type="text" id="tx-price" value="${esc(editTx?.price ?? '')}">
           </div>
           <div class="form-field tx-trade">
-            <label>${tr('手续费 (可选)', 'Fee (optional)')}</label>
+            <label for="tx-fee">${tr('手续费 (可选)', 'Fee (optional)')}</label>
             <input type="text" id="tx-fee" value="${esc(editTx?.fee ?? '0')}">
           </div>
           <div class="form-field tx-cash">
-            <label>${tr('金额 / 新市值', 'Amount / New Value')}</label>
+            <label for="tx-amount">${tr('金额 / 新市值', 'Amount / New Value')}</label>
             <input type="text" id="tx-amount" value="${esc(editTx?.amount ?? '')}">
           </div>
           <div class="form-field tx-fx">
-            <label>${tr('目标币种', 'To Currency')}</label>
+            <label for="tx-to-cur">${tr('目标币种', 'To Currency')}</label>
             <select id="tx-to-cur"><option value="USD">USD</option><option value="CNY">CNY</option></select>
           </div>
           <div class="form-field tx-fx">
-            <label>${tr('换入金额', 'To Amount')}</label>
+            <label for="tx-to-amt">${tr('换入金额', 'To Amount')}</label>
             <input type="text" id="tx-to-amt" value="${esc(editTx?.toAmount ?? '')}">
           </div>
           <div class="form-field">
-            <label>${tr('汇率 USD/CNY (美元交易必填)', 'FX Rate USD/CNY')}</label>
+            <label for="tx-fx">${tr('汇率 USD/CNY (美元交易必填)', 'FX Rate USD/CNY')}</label>
             <input type="text" id="tx-fx" value="${esc(editTx?.fxRate ?? (snap?.fx?.rate || ''))}">
           </div>
           <div class="form-field full">
-            <label>${tr('备注', 'Note')}</label>
+            <label for="tx-note">${tr('备注', 'Note')}</label>
             <input type="text" id="tx-note" value="${esc(editTx?.note || '')}">
           </div>
         </div>
-        <div id="tx-preview-box" style="margin-top:10px"></div>
+        <div id="tx-preview-box" style="margin-top:10px" role="status" aria-live="polite"></div>
       </div>
       <div class="modal-foot">
-        <button class="btn" id="m-preview">${tr('核对预览', 'Preview')}</button>
-        <button class="btn" id="m-cancel">${tr('取消', 'Cancel')}</button>
-        <button class="btn btn-primary" id="m-submit">${editTx ? tr('保存修改', 'Save Changes') : tr('确认入账', 'Submit')}</button>
+        <button type="button" class="btn" id="m-preview">${tr('核对预览', 'Preview')}</button>
+        <button type="button" class="btn" id="m-cancel">${tr('取消', 'Cancel')}</button>
+        <button type="button" class="btn btn-primary" id="m-submit">${editTx ? tr('保存修改', 'Save Changes') : tr('确认入账', 'Submit')}</button>
       </div>
     `, {
       onMount(dlg) {
@@ -793,7 +823,7 @@
             const p = res.txPreview || {};
             box.innerHTML = `<div class="banner banner-info"><span>${tr('核对通过', 'Valid')} · ${tr('现金变动', 'Cash delta')}: ${app.fmtAmt(p.cashDelta, true)} · ${tr('变更后现金', 'Cash after')}: ${app.fmtAmt(p.cashAfter)} ${p.realizedPnlCny !== undefined && p.realizedPnlCny !== null ? '· ' + tr('已实现盈亏', 'Realized') + ': ¥' + app.fmtAmt(p.realizedPnlCny, true) : ''}</span></div>`;
           } catch (e) {
-            box.innerHTML = `<div class="banner banner-err"><span>${esc(e.message)}</span></div>`;
+            box.innerHTML = `<div class="banner banner-err" role="alert"><span>${esc(e.message)}</span></div>`;
           }
         };
 
@@ -807,7 +837,7 @@
             app.renderView();
             app.toast(tr('交易已入账', 'Transaction saved'), 'ok');
           } catch (e) {
-            box.innerHTML = `<div class="banner banner-err"><span>${esc(e.message)}</span></div>`;
+            box.innerHTML = `<div class="banner banner-err" role="alert"><span>${esc(e.message)}</span></div>`;
           }
         };
       },
@@ -822,7 +852,7 @@
     app.openModal(`
       <div class="modal-head">
         <h3>${tr('资金与交易流水', 'Transaction Ledger')} (${txs.length})</h3>
-        <button class="btn btn-ghost btn-sm" id="m-close">✕</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-icon" id="m-close">✕</button>
       </div>
       <div class="modal-body">
         <div class="table-wrap">
@@ -848,11 +878,13 @@
                     <div class="subtle">${esc(t.note || '')} ${t.bookkeepingEntryId ? `<span class="badge badge-purple">${tr('联动记账', 'Linked Bookkeeping')}</span>` : ''}</div>
                   </td>
                   <td class="r">${pVal(fmtAmt(t.cashDeltaCny, true))}</td>
-                  <td class="r" style="white-space:nowrap">
-                    ${t.bookkeepingEntryId
-                      ? `<button class="btn btn-xs" data-go-book="1">${tr('去记账编辑', 'Edit in Bookkeeping')}</button>`
-                      : `${t.editable ? `<button class="btn btn-xs" data-ed-tx="${esc(t.id)}">${tr('编辑', 'Edit')}</button>` : ''}
-                         ${t.editable ? `<button class="btn btn-xs btn-danger" data-rm-tx="${esc(t.id)}">${tr('删除', 'Delete')}</button>` : ''}`}
+                  <td class="r">
+                    <div class="actions-cell">
+                      ${t.bookkeepingEntryId
+                        ? `<button type="button" class="btn btn-xs" data-go-book="1">${tr('去记账编辑', 'Edit in Bookkeeping')}</button>`
+                        : `${t.editable ? `<button type="button" class="btn btn-xs" data-ed-tx="${esc(t.id)}">${tr('编辑', 'Edit')}</button>` : ''}
+                           ${t.editable ? `<button type="button" class="btn btn-xs btn-danger" data-rm-tx="${esc(t.id)}">${tr('删除', 'Delete')}</button>` : ''}`}
+                    </div>
                   </td>
                 </tr>
               `).join('') || `<tr><td colspan="6" class="muted">${tr('暂无交易流水', 'No transactions yet')}</td></tr>`}
@@ -860,7 +892,7 @@
           </table>
         </div>
       </div>
-      <div class="modal-foot"><button class="btn" id="m-done">${tr('关闭', 'Close')}</button></div>
+      <div class="modal-foot"><button type="button" class="btn" id="m-done">${tr('关闭', 'Close')}</button></div>
     `, {
       wide: true,
       onMount(dlg) {
@@ -875,7 +907,13 @@
         });
         dlg.querySelectorAll('[data-rm-tx]').forEach((b) => {
           b.onclick = async () => {
-            if (!confirm(tr('确认删除此笔交易流水并重算账本？', 'Delete transaction and recalculate ledger?'))) return;
+            const ok = await app.confirmModal({
+              title: tr('删除交易流水', 'Delete Transaction'),
+              message: tr('确认删除此笔交易流水并重算账本？', 'Delete transaction and recalculate ledger?'),
+              confirmText: tr('删除', 'Delete'),
+              danger: true,
+            });
+            if (!ok) return;
             try {
               const res = await app.api('/api/portfolio/delete-tx', { body: { id: b.dataset.rmTx } });
               if (res.snapshot) S.frame.portfolio = res.snapshot;
@@ -896,11 +934,11 @@
     app.openModal(`
       <div class="modal-head">
         <h3>${tr('期初建账与快照导入', 'Opening Setup & JSON Import')}</h3>
-        <button class="btn btn-ghost btn-sm" id="m-close">✕</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-icon" id="m-close">✕</button>
       </div>
-      <div class="modal-body" style="display:flex;gap:12px;justify-content:center;padding:24px">
-        <button class="btn btn-primary" id="choose-open">${tr('手工录入期初持仓 / 现金', 'Manual Opening Entry')}</button>
-        <button class="btn" id="choose-import">${tr('导入 JSON 期初快照（含预览核对）', 'Import JSON Snapshot')}</button>
+      <div class="modal-body row-gap" style="justify-content:center;padding:24px">
+        <button type="button" class="btn btn-primary" id="choose-open">${tr('手工录入期初持仓 / 现金', 'Manual Opening Entry')}</button>
+        <button type="button" class="btn" id="choose-import">${tr('导入 JSON 期初快照（含预览核对）', 'Import JSON Snapshot')}</button>
       </div>
     `, {
       onMount(dlg) {
@@ -917,30 +955,30 @@
     app.openModal(`
       <div class="modal-head">
         <h3>${tr('录入期初现金 / 持仓', 'Add Opening Cash / Position')}</h3>
-        <button class="btn btn-ghost btn-sm" id="m-close">✕</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-icon" id="m-close">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-grid">
-          <div class="form-field"><label>${tr('账户名称', 'Account')}</label><input type="text" id="op-acc" value="默认账户"></div>
-          <div class="form-field"><label>${tr('期初现金 (可选)', 'Opening Cash (optional)')}</label><input type="text" id="op-cash" placeholder="0.00"></div>
-          <div class="form-field"><label>${tr('现金币种', 'Cash Currency')}</label><select id="op-cash-cur"><option value="CNY">CNY</option><option value="USD">USD</option></select></div>
-          <div class="form-field"><label><input type="checkbox" id="op-add-pos" checked> ${tr('同时录入一笔期初持仓', 'Add opening position')}</label></div>
+          <div class="form-field"><label for="op-acc">${tr('账户名称', 'Account')}</label><input type="text" id="op-acc" value="默认账户"></div>
+          <div class="form-field"><label for="op-cash">${tr('期初现金 (可选)', 'Opening Cash (optional)')}</label><input type="text" id="op-cash" placeholder="0.00"></div>
+          <div class="form-field"><label for="op-cash-cur">${tr('现金币种', 'Cash Currency')}</label><select id="op-cash-cur"><option value="CNY">CNY</option><option value="USD">USD</option></select></div>
+          <div class="form-field"><label for="op-add-pos" class="row-gap"><input type="checkbox" id="op-add-pos" checked> ${tr('同时录入一笔期初持仓', 'Add opening position')}</label></div>
 
-          <div class="form-field op-p"><label>${tr('市场', 'Market')}</label><select id="op-mkt"><option value="US">US</option><option value="CN">CN</option><option value="MANUAL">MANUAL</option></select></div>
-          <div class="form-field op-p"><label>${tr('代码 (场外可留空)', 'Code')}</label><input type="text" id="op-code" placeholder="VOO / 159632"></div>
-          <div class="form-field op-p"><label>${tr('名称', 'Name')}</label><input type="text" id="op-name" placeholder="标普500ETF"></div>
-          <div class="form-field op-p"><label>${tr('份额 (未知可留空按快照)', 'Shares (blank for snapshot)')}</label><input type="text" id="op-shares"></div>
-          <div class="form-field op-p"><label>${tr('总成本 (原币)', 'Total Cost')}</label><input type="text" id="op-cost"></div>
-          <div class="form-field op-p"><label>${tr('快照市值 (份额留空时填)', 'Snapshot MV')}</label><input type="text" id="op-mv"></div>
-          <div class="form-field op-p"><label>${tr('快照浮盈亏 (可选)', 'Snapshot Unrealized P&L')}</label><input type="text" id="op-pnl"></div>
-          <div class="form-field op-p"><label>${tr('成本汇率 USD/CNY (美股)', 'Cost FX Rate')}</label><input type="text" id="op-fx" value="${esc(S.frame?.portfolio?.fx?.rate || '')}"></div>
-          <div class="form-field full"><label>${tr('备注', 'Note')}</label><input type="text" id="op-note"></div>
+          <div class="form-field op-p"><label for="op-mkt">${tr('市场', 'Market')}</label><select id="op-mkt"><option value="US">US</option><option value="CN">CN</option><option value="MANUAL">MANUAL</option></select></div>
+          <div class="form-field op-p"><label for="op-code">${tr('代码 (场外可留空)', 'Code')}</label><input type="text" id="op-code" placeholder="VOO / 159632"></div>
+          <div class="form-field op-p"><label for="op-name">${tr('名称', 'Name')}</label><input type="text" id="op-name" placeholder="标普500ETF"></div>
+          <div class="form-field op-p"><label for="op-shares">${tr('份额 (未知可留空按快照)', 'Shares (blank for snapshot)')}</label><input type="text" id="op-shares"></div>
+          <div class="form-field op-p"><label for="op-cost">${tr('总成本 (原币)', 'Total Cost')}</label><input type="text" id="op-cost"></div>
+          <div class="form-field op-p"><label for="op-mv">${tr('快照市值 (份额留空时填)', 'Snapshot MV')}</label><input type="text" id="op-mv"></div>
+          <div class="form-field op-p"><label for="op-pnl">${tr('快照浮盈亏 (可选)', 'Snapshot Unrealized P&L')}</label><input type="text" id="op-pnl"></div>
+          <div class="form-field op-p"><label for="op-fx">${tr('成本汇率 USD/CNY (美股)', 'Cost FX Rate')}</label><input type="text" id="op-fx" value="${esc(S.frame?.portfolio?.fx?.rate || '')}"></div>
+          <div class="form-field full"><label for="op-note">${tr('备注', 'Note')}</label><input type="text" id="op-note"></div>
         </div>
-        <div id="op-err" class="down-color" style="margin-top:8px"></div>
+        <div id="op-err" class="field-err" role="alert"></div>
       </div>
       <div class="modal-foot">
-        <button class="btn" id="m-cancel">${tr('取消', 'Cancel')}</button>
-        <button class="btn btn-primary" id="m-save">${tr('保存期初', 'Save Opening')}</button>
+        <button type="button" class="btn" id="m-cancel">${tr('取消', 'Cancel')}</button>
+        <button type="button" class="btn btn-primary" id="m-save">${tr('保存期初', 'Save Opening')}</button>
       </div>
     `, {
       onMount(dlg) {
@@ -984,22 +1022,22 @@
     app.openModal(`
       <div class="modal-head">
         <h3>${tr('导入期初持仓快照 JSON', 'Import Opening Snapshot JSON')}</h3>
-        <button class="btn btn-ghost btn-sm" id="m-close">✕</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-icon" id="m-close">✕</button>
       </div>
       <div class="modal-body">
-        <div style="display:flex;gap:10px;align-items:center;margin-bottom:10px">
-          ${S.frame?.nativeDialogs ? `<button class="btn btn-sm" id="btn-native-json">${tr('浏览本机 JSON 文件…', 'Browse JSON File…')}</button>` : ''}
-          <input type="file" id="imp-file" accept=".json,application/json">
+        <div class="row-gap" style="margin-bottom:10px">
+          ${S.frame?.nativeDialogs ? `<button type="button" class="btn btn-sm" id="btn-native-json">${tr('浏览本机 JSON 文件…', 'Browse JSON File…')}</button>` : ''}
+          <input type="file" id="imp-file" accept=".json,application/json" aria-label="${tr('选择 JSON 快照文件', 'Choose JSON snapshot file')}">
         </div>
         <div class="form-field full">
-          <label>${tr('或直接粘贴快照 JSON 内容', 'Or paste snapshot JSON')}</label>
-          <textarea id="imp-text" rows="7" class="mono" style="font-size:12px"></textarea>
+          <label for="imp-text">${tr('或直接粘贴快照 JSON 内容', 'Or paste snapshot JSON')}</label>
+          <textarea id="imp-text" rows="7" class="mono" style="font-size:0.75rem"></textarea>
         </div>
-        <div id="imp-preview" style="margin-top:10px"></div>
+        <div id="imp-preview" style="margin-top:10px" role="status" aria-live="polite"></div>
       </div>
       <div class="modal-foot">
-        <button class="btn" id="btn-imp-check">${tr('解析预览核对', 'Preview & Verify')}</button>
-        <button class="btn btn-primary" id="btn-imp-apply" disabled>${tr('确认导入', 'Apply Import')}</button>
+        <button type="button" class="btn" id="btn-imp-check">${tr('解析预览核对', 'Preview & Verify')}</button>
+        <button type="button" class="btn btn-primary" id="btn-imp-apply" disabled>${tr('确认导入', 'Apply Import')}</button>
       </div>
     `, {
       onMount(dlg) {
@@ -1029,12 +1067,12 @@
             const p = res.importPreview;
             prevBox.innerHTML = `
               <div class="banner banner-info">
-                <span>${tr('核对通过', 'Verified')} · ${tr('总资产', 'Total')} ¥${app.fmtAmt(p.totalAssets)} (${tr('持仓', 'Positions')} ¥${app.fmtAmt(p.positionsMv)} + ${tr('现金', 'Cash')} ¥${app.fmtAmt(p.cashTotal)}) ${p.hasExistingHistory ? '· ⚠️ ' + tr('将更新现有期初', 'Will update existing opening') : ''} ${p.sameBatchAlready ? '· ' + tr('同批次已导入过', 'Same batch already imported') : ''}</span>
+                <span>${tr('核对通过', 'Verified')} · ${tr('总资产', 'Total')} ¥${app.fmtAmt(p.totalAssets)} (${tr('持仓', 'Positions')} ¥${app.fmtAmt(p.positionsMv)} + ${tr('现金', 'Cash')} ¥${app.fmtAmt(p.cashTotal)}) ${p.hasExistingHistory ? '· ' + tr('将更新现有期初', 'Will update existing opening') : ''} ${p.sameBatchAlready ? '· ' + tr('同批次已导入过', 'Same batch already imported') : ''}</span>
               </div>
             `;
             applyBtn.disabled = false;
           } catch (e) {
-            prevBox.innerHTML = `<div class="banner banner-err"><span>${esc(e.message)}</span></div>`;
+            prevBox.innerHTML = `<div class="banner banner-err" role="alert"><span>${esc(e.message)}</span></div>`;
           }
         };
         applyBtn.onclick = async () => {
@@ -1045,7 +1083,7 @@
             app.renderView();
             app.toast(tr('期初快照已导入', 'Snapshot imported'), 'ok');
           } catch (e) {
-            prevBox.innerHTML = `<div class="banner banner-err"><span>${esc(e.message)}</span></div>`;
+            prevBox.innerHTML = `<div class="banner banner-err" role="alert"><span>${esc(e.message)}</span></div>`;
           }
         };
       },
@@ -1059,32 +1097,32 @@
     app.openModal(`
       <div class="modal-head">
         <h3>${tr('补录份额 / 校正成本 / 24×5 基准跟踪', 'Supplement / Cost / 24×5 Benchmark Tracking')} · ${esc(pos.name)}</h3>
-        <button class="btn btn-ghost btn-sm" id="m-close">✕</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-icon" id="m-close">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-grid">
-          <div class="form-field"><label>${tr('标的名称', 'Name')}</label><input type="text" id="sp-name" value="${esc(pos.name)}"></div>
-          <div class="form-field"><label>${tr('最新实际份额 (补录后开启实时估值)', 'Actual Shares')}</label><input type="text" id="sp-shares" value="${esc(pos.sharesKnown ? pos.sharesText.replace(/,/g, '') : '')}"></div>
-          <div class="form-field"><label><input type="checkbox" id="sp-ov-cost"> ${tr('用券商实际总成本校正', 'Override with broker cost')}</label><input type="text" id="sp-cost" placeholder="${esc(pos.costOrigText || '')}"></div>
-          <div class="form-field"><label>${tr('人民币成本 (可选)', 'Cost CNY (optional)')}</label><input type="text" id="sp-cost-cny" placeholder="${esc(pos.costCnyText || '')}"></div>
+          <div class="form-field"><label for="sp-name">${tr('标的名称', 'Name')}</label><input type="text" id="sp-name" value="${esc(pos.name)}"></div>
+          <div class="form-field"><label for="sp-shares">${tr('最新实际份额 (补录后开启实时估值)', 'Actual Shares')}</label><input type="text" id="sp-shares" value="${esc(pos.sharesKnown ? pos.sharesText.replace(/,/g, '') : '')}"></div>
+          <div class="form-field"><label for="sp-ov-cost" class="row-gap"><input type="checkbox" id="sp-ov-cost"> ${tr('用券商实际总成本校正', 'Override with broker cost')}</label><input type="text" id="sp-cost" aria-label="${tr('券商实际总成本', 'Broker actual cost')}" placeholder="${esc(pos.costOrigText || '')}"></div>
+          <div class="form-field"><label for="sp-cost-cny">${tr('人民币成本 (可选)', 'Cost CNY (optional)')}</label><input type="text" id="sp-cost-cny" placeholder="${esc(pos.costCnyText || '')}"></div>
         </div>
-        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0">
+        <hr class="section-divider">
         <h4 style="margin:0 0 8px">${tr('场外基金 24×5 基准跟踪 (如 QQQ / VOO)', 'OTC Fund 24×5 Benchmark Tracking')}</h4>
         <div class="form-grid">
           <div class="form-field full">
-            <label><input type="checkbox" id="sp-set-bm" ${pos.valuationMode === 'benchmark' ? 'checked' : ''}> ${tr('启用 24×5 基准实时比例估算', 'Enable 24×5 benchmark real-time estimation')}</label>
-            ${pos.valuationMode === 'benchmark' ? `<label style="margin-top:4px"><input type="checkbox" id="sp-clr-bm"> ${tr('取消基准跟踪（回到快照/手工）', 'Clear benchmark tracking')}</label>` : ''}
+            <label for="sp-set-bm" class="row-gap"><input type="checkbox" id="sp-set-bm" ${pos.valuationMode === 'benchmark' ? 'checked' : ''}> ${tr('启用 24×5 基准实时比例估算', 'Enable 24×5 benchmark real-time estimation')}</label>
+            ${pos.valuationMode === 'benchmark' ? `<label for="sp-clr-bm" class="row-gap" style="margin-top:4px"><input type="checkbox" id="sp-clr-bm"> ${tr('取消基准跟踪（回到快照/手工）', 'Clear benchmark tracking')}</label>` : ''}
           </div>
-          <div class="form-field"><label>${tr('基准代码 (如 QQQ / VOO)', 'Benchmark Symbol')}</label><input type="text" id="sp-bm-sym" value="${esc(pos.benchmarkSymbol || '')}" placeholder="QQQ"></div>
-          <div class="form-field"><label>${tr('基准锚定时点市值 (CNY)', 'Anchor Market Value')}</label><input type="text" id="sp-bm-mv" value="${esc(pos.benchmarkMarketValue || '')}"></div>
-          <div class="form-field"><label>${tr('同一时点基准价', 'Anchor Benchmark Price')}</label><input type="text" id="sp-bm-price" value="${esc(pos.benchmarkPrice || '')}"></div>
-          <div class="form-field"><label>${tr('锚定时间 (YYYY-MM-DD HH:MM)', 'Anchor Time')}</label><input type="text" id="sp-bm-time" value="${esc(pos.benchmarkTime || app.beijingDateTimeStr())}"></div>
+          <div class="form-field"><label for="sp-bm-sym">${tr('基准代码 (如 QQQ / VOO)', 'Benchmark Symbol')}</label><input type="text" id="sp-bm-sym" value="${esc(pos.benchmarkSymbol || '')}" placeholder="QQQ"></div>
+          <div class="form-field"><label for="sp-bm-mv">${tr('基准锚定时点市值 (CNY)', 'Anchor Market Value')}</label><input type="text" id="sp-bm-mv" value="${esc(pos.benchmarkMarketValue || '')}"></div>
+          <div class="form-field"><label for="sp-bm-price">${tr('同一时点基准价', 'Anchor Benchmark Price')}</label><input type="text" id="sp-bm-price" value="${esc(pos.benchmarkPrice || '')}"></div>
+          <div class="form-field"><label for="sp-bm-time">${tr('锚定时间 (YYYY-MM-DD HH:MM)', 'Anchor Time')}</label><input type="text" id="sp-bm-time" value="${esc(pos.benchmarkTime || app.beijingDateTimeStr())}"></div>
         </div>
-        <div id="sp-err" class="down-color" style="margin-top:8px"></div>
+        <div id="sp-err" class="field-err" role="alert"></div>
       </div>
       <div class="modal-foot">
-        <button class="btn" id="m-cancel">${tr('取消', 'Cancel')}</button>
-        <button class="btn btn-primary" id="m-save">${tr('保存更新', 'Save')}</button>
+        <button type="button" class="btn" id="m-cancel">${tr('取消', 'Cancel')}</button>
+        <button type="button" class="btn btn-primary" id="m-save">${tr('保存更新', 'Save')}</button>
       </div>
     `, {
       onMount(dlg) {
@@ -1125,18 +1163,18 @@
   // --- Split Manual Position Modal ---
   function openSplitModal(pos) {
     const app = A();
-    const { state: S, esc, tr } = app;
+    const { state: S, esc, tr, icon } = app;
     let items = [{ name: '', market: 'US', code: '', shares: '', costOrig: '', manualMarketValue: '' },
                  { name: '', market: 'US', code: '', shares: '', costOrig: '', manualMarketValue: '' }];
     const renderRows = (wrap) => {
       wrap.innerHTML = items.map((it, i) => `
         <div class="form-grid" style="padding:8px;background:var(--surface-2);border-radius:7px;margin-bottom:8px">
-          <div class="form-field"><label>#${i + 1} ${tr('名称', 'Name')}</label><input type="text" data-i="${i}" data-k="name" value="${esc(it.name)}"></div>
-          <div class="form-field"><label>${tr('市场', 'Market')}</label><select data-i="${i}" data-k="market"><option value="US" ${it.market === 'US' ? 'selected' : ''}>US</option><option value="CN" ${it.market === 'CN' ? 'selected' : ''}>CN</option><option value="MANUAL" ${it.market === 'MANUAL' ? 'selected' : ''}>MANUAL</option></select></div>
-          <div class="form-field"><label>${tr('代码', 'Code')}</label><input type="text" data-i="${i}" data-k="code" value="${esc(it.code)}"></div>
-          <div class="form-field"><label>${tr('份额', 'Shares')}</label><input type="text" data-i="${i}" data-k="shares" value="${esc(it.shares)}"></div>
-          <div class="form-field"><label>${tr('成本', 'Cost')}</label><input type="text" data-i="${i}" data-k="costOrig" value="${esc(it.costOrig)}"></div>
-          <div class="form-field"><label>${tr('手工市值 (可选)', 'Manual MV')}</label><input type="text" data-i="${i}" data-k="manualMarketValue" value="${esc(it.manualMarketValue)}"></div>
+          <div class="form-field"><label for="spl-name-${i}">#${i + 1} ${tr('名称', 'Name')}</label><input type="text" id="spl-name-${i}" data-i="${i}" data-k="name" value="${esc(it.name)}"></div>
+          <div class="form-field"><label for="spl-mkt-${i}">${tr('市场', 'Market')}</label><select id="spl-mkt-${i}" data-i="${i}" data-k="market"><option value="US" ${it.market === 'US' ? 'selected' : ''}>US</option><option value="CN" ${it.market === 'CN' ? 'selected' : ''}>CN</option><option value="MANUAL" ${it.market === 'MANUAL' ? 'selected' : ''}>MANUAL</option></select></div>
+          <div class="form-field"><label for="spl-code-${i}">${tr('代码', 'Code')}</label><input type="text" id="spl-code-${i}" data-i="${i}" data-k="code" value="${esc(it.code)}"></div>
+          <div class="form-field"><label for="spl-sh-${i}">${tr('份额', 'Shares')}</label><input type="text" id="spl-sh-${i}" data-i="${i}" data-k="shares" value="${esc(it.shares)}"></div>
+          <div class="form-field"><label for="spl-cost-${i}">${tr('成本', 'Cost')}</label><input type="text" id="spl-cost-${i}" data-i="${i}" data-k="costOrig" value="${esc(it.costOrig)}"></div>
+          <div class="form-field"><label for="spl-mv-${i}">${tr('手工市值 (可选)', 'Manual MV')}</label><input type="text" id="spl-mv-${i}" data-i="${i}" data-k="manualMarketValue" value="${esc(it.manualMarketValue)}"></div>
         </div>
       `).join('');
       wrap.querySelectorAll('[data-i]').forEach((el) => {
@@ -1146,16 +1184,16 @@
     app.openModal(`
       <div class="modal-head">
         <h3>${tr('拆分汇总持仓', 'Split Manual Position')} · ${esc(pos.name)}</h3>
-        <button class="btn btn-ghost btn-sm" id="m-close">✕</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-icon" id="m-close">✕</button>
       </div>
       <div class="modal-body">
         <div id="split-rows"></div>
-        <button class="btn btn-sm" id="btn-add-split-row">+ ${tr('增加一条明细', 'Add row')}</button>
-        <div id="sp-err" class="down-color" style="margin-top:8px"></div>
+        <button type="button" class="btn btn-sm" id="btn-add-split-row">${icon('plus', 'icon-sm')} ${tr('增加一条明细', 'Add row')}</button>
+        <div id="sp-err" class="field-err" role="alert"></div>
       </div>
       <div class="modal-foot">
-        <button class="btn" id="m-cancel">${tr('取消', 'Cancel')}</button>
-        <button class="btn btn-primary" id="m-save">${tr('确认拆分', 'Confirm Split')}</button>
+        <button type="button" class="btn" id="m-cancel">${tr('取消', 'Cancel')}</button>
+        <button type="button" class="btn btn-primary" id="m-save">${tr('确认拆分', 'Confirm Split')}</button>
       </div>
     `, {
       onMount(dlg) {
@@ -1188,7 +1226,7 @@
     app.openModal(`
       <div class="modal-head">
         <h3>${hasTrades ? tr('确认删除标的及其买卖记录？', 'Delete Holding & Its Trades?') : tr('确认删除该持仓？', 'Delete Holding?')}</h3>
-        <button class="btn btn-ghost btn-sm" id="m-close">✕</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-icon" id="m-close">✕</button>
       </div>
       <div class="modal-body">
         <p>${hasTrades
@@ -1198,8 +1236,8 @@
                `Safely removes opening holding "${pos.name}" from "${pos.account}". Cash and net invested stay unchanged.`)}</p>
       </div>
       <div class="modal-foot">
-        <button class="btn" id="m-cancel">${tr('取消', 'Cancel')}</button>
-        <button class="btn btn-danger" id="m-del">${hasTrades ? tr('连同买卖记录删除', 'Delete Holding & Trades') : tr('确认删除', 'Confirm Delete')}</button>
+        <button type="button" class="btn" id="m-cancel">${tr('取消', 'Cancel')}</button>
+        <button type="button" class="btn btn-danger" id="m-del">${hasTrades ? tr('连同买卖记录删除', 'Delete Holding & Trades') : tr('确认删除', 'Confirm Delete')}</button>
       </div>
     `, {
       onMount(dlg) {
@@ -1226,24 +1264,24 @@
     app.openModal(`
       <div class="modal-head">
         <h3>${tr('设置期初净投入 (总投入资产基准)', 'Set Opening Net Invested')}</h3>
-        <button class="btn btn-ghost btn-sm" id="m-close">✕</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-icon" id="m-close">✕</button>
       </div>
       <div class="modal-body">
         <div class="form-field" style="margin-bottom:10px">
-          <label><input type="checkbox" id="ni-known" ${sum.netInvestedKnown ? 'checked' : ''}> ${tr('已知期初累计净投入金额', 'Opening net invested is known')}</label>
+          <label for="ni-known" class="row-gap"><input type="checkbox" id="ni-known" ${sum.netInvestedKnown ? 'checked' : ''}> ${tr('已知期初累计净投入金额', 'Opening net invested is known')}</label>
         </div>
         <div class="form-field" style="margin-bottom:10px">
-          <label>${tr('期初净投入金额 (CNY)', 'Opening Net Invested (CNY)')}</label>
+          <label for="ni-amt">${tr('期初净投入金额 (CNY)', 'Opening Net Invested (CNY)')}</label>
           <input type="text" id="ni-amt" value="${esc(sum.netInvestedCny ?? '')}">
         </div>
         <div class="form-field">
-          <label>${tr('备注', 'Note')}</label>
+          <label for="ni-note">${tr('备注', 'Note')}</label>
           <input type="text" id="ni-note">
         </div>
       </div>
       <div class="modal-foot">
-        <button class="btn" id="m-cancel">${tr('取消', 'Cancel')}</button>
-        <button class="btn btn-primary" id="m-save">${tr('保存', 'Save')}</button>
+        <button type="button" class="btn" id="m-cancel">${tr('取消', 'Cancel')}</button>
+        <button type="button" class="btn btn-primary" id="m-save">${tr('保存', 'Save')}</button>
       </div>
     `, {
       onMount(dlg) {
@@ -1295,6 +1333,29 @@
 
   // --- Portfolio AI Summary Modal (full 1.1.2 CLI progress + privacy mode parity!) ---
   let aiPollTimer = null;
+  function stopAIPoll() {
+    if (aiPollTimer) {
+      clearInterval(aiPollTimer);
+      aiPollTimer = null;
+    }
+  }
+
+  function patchAIModalRunningLog(task) {
+    const app = A();
+    const { tr } = app;
+    const logEl = document.getElementById('ai-cli-log');
+    if (!logEl) return false;
+    const wasAtBottom = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight < 24;
+    const nextText = (task.lines || []).join('\n') || tr('正在采集持仓与宏观数据…', 'Collecting portfolio & macro data…');
+    if (logEl.textContent !== nextText) {
+      logEl.textContent = nextText;
+      if (wasAtBottom) logEl.scrollTop = logEl.scrollHeight;
+    }
+    const cliBtn = document.getElementById('btn-ai-cli');
+    if (task.canOpenCli && !cliBtn) return false;
+    return true;
+  }
+
   async function openAISummaryModal() {
     const app = A();
     const { state: S } = app;
@@ -1310,39 +1371,39 @@
 
   function renderAIModal() {
     const app = A();
-    const { state: S, esc, tr, fmtAmt, fmtPct } = app;
+    const { state: S, esc, tr, fmtAmt, fmtPct, icon } = app;
     const r = S.aiReport;
     const task = S.aiTask || {};
     const running = !!task.running;
 
     app.openModal(`
       <div class="modal-head">
-        <div>
-          <h3 style="display:inline">${tr('AI 持仓研判与宏观诊断', 'Portfolio AI Summary & Macro Diagnosis')}</h3>
-          ${r ? `<span class="badge ${r.analysis_mode === 'llm' ? 'badge-green' : 'badge-orange'}" style="margin-left:8px">${esc(r.analysis_mode === 'llm' ? (r.model_label || 'LLM') : tr('纯量化摘要', 'Quant Summary'))}</span>` : ''}
+        <div class="row-gap">
+          <h3>${tr('AI 持仓研判与宏观诊断', 'Portfolio AI Summary & Macro Diagnosis')}</h3>
+          ${r ? `<span class="badge ${r.analysis_mode === 'llm' ? 'badge-green' : 'badge-orange'}">${esc(r.analysis_mode === 'llm' ? (r.model_label || 'LLM') : tr('纯量化摘要', 'Quant Summary'))}</span>` : ''}
         </div>
-        <button class="btn btn-ghost btn-sm" id="m-close">✕</button>
+        <button type="button" class="btn btn-ghost btn-sm btn-icon" id="m-close">✕</button>
       </div>
       <div class="modal-body">
         <div class="toolbar" style="margin-bottom:12px">
-          <button class="btn btn-primary btn-sm" id="btn-ai-run" ${running ? 'disabled' : ''}>✨ ${r ? tr('重新分析', 'Re-analyze') : tr('开始 AI 分析', 'Start AI Analysis')}</button>
-          <button class="btn btn-sm" id="btn-ai-settings">⚙️ ${tr('数据与模型设置', 'Model Settings')}</button>
-          ${task.canOpenCli ? `<button class="btn btn-sm" id="btn-ai-cli">🖥 ${tr('打开 CLI', 'Open CLI')}</button>` : ''}
-          ${running ? `<button class="btn btn-sm btn-danger" id="btn-ai-cancel">${tr('取消', 'Cancel')}</button>` : ''}
+          <button type="button" class="btn btn-primary btn-sm" id="btn-ai-run" ${running ? 'disabled' : ''}>${icon('sparkles', 'icon-sm')} ${r ? tr('重新分析', 'Re-analyze') : tr('开始 AI 分析', 'Start AI Analysis')}</button>
+          <button type="button" class="btn btn-sm" id="btn-ai-settings">${icon('settings', 'icon-sm')} ${tr('数据与模型设置', 'Model Settings')}</button>
+          ${task.canOpenCli ? `<button type="button" class="btn btn-sm" id="btn-ai-cli">${icon('terminal', 'icon-sm')} ${tr('打开 CLI', 'Open CLI')}</button>` : ''}
+          ${running ? `<button type="button" class="btn btn-sm btn-danger" id="btn-ai-cancel">${tr('取消', 'Cancel')}</button>` : ''}
           ${S.hideAmounts ? `<span class="badge badge-purple">${tr('隐私模式：CLI 终端仅显示执行阶段', 'Privacy mode: CLI shows stages only')}</span>` : ''}
         </div>
 
-        ${task.error ? `<div class="banner banner-err"><span>${esc(task.error)}</span></div>` : ''}
+        ${task.error ? `<div class="banner banner-err" role="alert"><span>${esc(task.error)}</span></div>` : ''}
         ${running || (task.lines && task.lines.length) ? `
           <div style="margin-bottom:12px">
             <div class="subtle" style="margin-bottom:4px">${running ? tr('正在运行分析…（本地 CLI 已自动弹出终端窗口）', 'Analysis running… (Local CLI terminal launched automatically)') : tr('最近一次 CLI 执行日志', 'Latest CLI progress log')}</div>
-            <div class="cli-log">${esc((task.lines || []).join('\n') || tr('正在采集持仓与宏观数据…', 'Collecting portfolio & macro data…'))}</div>
+            <div class="cli-log" id="ai-cli-log" role="log" aria-live="polite">${esc((task.lines || []).join('\n') || tr('正在采集持仓与宏观数据…', 'Collecting portfolio & macro data…'))}</div>
           </div>
         ` : ''}
 
         ${r ? `
           <div class="ai-section">
-            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+            <div class="row-between" style="margin-bottom:6px">
               <strong>${tr('综合健康评级', 'Overall Health')}: <span class="badge badge-accent">${esc(r.overall_health_rating)}</span></strong>
               <span class="subtle">${tr('生成时间', 'Generated')}: ${esc(r.generated_at || r.as_of)} · ${tr('置信度', 'Confidence')}: ${esc(r.confidence)}</span>
             </div>
@@ -1380,7 +1441,7 @@
             <h4>${tr('逐标的深度分析', 'Per-Holding Analysis')}</h4>
             ${(r.holding_analyses || []).map((h) => `
               <div style="padding:8px 0;border-bottom:1px solid var(--border)">
-                <div style="display:flex;justify-content:space-between;align-items:center">
+                <div class="row-between">
                   <strong>${esc(h.name)} (${esc(h.symbol_or_track)}) · ${fmtAmt(h.weight_pct)}%</strong>
                   <span class="badge ${h.risk_level === 'high' ? 'badge-red' : h.risk_level === 'medium' ? 'badge-orange' : 'badge-green'}">${esc(h.risk_level)}</span>
                 </div>
@@ -1411,15 +1472,14 @@
           ` : ''}
         ` : `<div class="muted" style="padding:18px 0;text-align:center">${tr('尚未生成过 AI 持仓报告，点击上方「开始 AI 分析」即可生成。', 'No AI report generated yet. Click "Start AI Analysis" above.')}</div>`}
       </div>
-      <div class="modal-foot"><button class="btn" id="m-done">${tr('关闭', 'Close')}</button></div>
+      <div class="modal-foot"><button type="button" class="btn" id="m-done">${tr('关闭', 'Close')}</button></div>
     `, {
       wide: true,
+      onClose: stopAIPoll,
       onMount(dlg) {
-        const stopPoll = () => { if (aiPollTimer) { clearInterval(aiPollTimer); aiPollTimer = null; } };
-        const closeAll = () => { stopPoll(); app.closeModal(); };
-        dlg.querySelector('#m-close').onclick = closeAll;
-        dlg.querySelector('#m-done').onclick = closeAll;
-        dlg.querySelector('#btn-ai-settings').onclick = () => { stopPoll(); window.SamuelSentinel.openSettingsModal(); };
+        dlg.querySelector('#m-close').onclick = app.closeModal;
+        dlg.querySelector('#m-done').onclick = app.closeModal;
+        dlg.querySelector('#btn-ai-settings').onclick = () => { stopAIPoll(); window.SamuelSentinel.openSettingsModal(); };
         dlg.querySelector('#btn-ai-run').onclick = async () => {
           try {
             const res = await app.api('/api/portfolio-ai/run', { body: { force: true, hideAmounts: S.hideAmounts } });
@@ -1432,24 +1492,26 @@
         const cancelBtn = dlg.querySelector('#btn-ai-cancel');
         if (cancelBtn) cancelBtn.onclick = () => app.api('/api/portfolio-ai/cancel', { body: {} }).then((r) => { S.aiTask = r.task; renderAIModal(); });
 
-        stopPoll();
+        stopAIPoll();
         if (running) {
           aiPollTimer = setInterval(async () => {
             try {
               const st = await app.api('/api/portfolio-ai/status');
               S.aiTask = st.task;
+              if (document.getElementById('modal-backdrop').classList.contains('hidden')) {
+                stopAIPoll();
+                return;
+              }
               if (!st.task.running) {
-                stopPoll();
+                stopAIPoll();
                 const latest = await app.api('/api/portfolio-ai/latest');
                 S.aiReport = latest.report;
                 S.aiTask = latest.task;
-              }
-              if (!document.getElementById('modal-backdrop').classList.contains('hidden')) {
                 renderAIModal();
-              } else {
-                stopPoll();
+              } else if (!patchAIModalRunningLog(st.task)) {
+                renderAIModal();
               }
-            } catch (_) { stopPoll(); }
+            } catch (_) { stopAIPoll(); }
           }, 1200);
         }
       },

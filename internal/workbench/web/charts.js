@@ -4,18 +4,41 @@
 
 (function () {
   function setupCanvas(canvas) {
-    const rect = canvas.getBoundingClientRect();
+    const rect = canvas._cachedRect || canvas.getBoundingClientRect();
     const dpr = Math.max(1, window.devicePixelRatio || 1);
     const w = Math.max(200, Math.floor(rect.width));
     const h = Math.max(120, Math.floor(rect.height));
-    if (canvas.width !== Math.floor(w * dpr) || canvas.height !== Math.floor(h * dpr)) {
-      canvas.width = Math.floor(w * dpr);
-      canvas.height = Math.floor(h * dpr);
+    const targetW = Math.floor(w * dpr);
+    const targetH = Math.floor(h * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
     }
     const ctx = canvas.getContext('2d');
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
     return { ctx, w, h };
+  }
+
+  function withAlpha(color, alpha) {
+    const c = String(color || '').trim();
+    if (/^#[0-9a-fA-F]{6}$/.test(c)) {
+      const r = parseInt(c.slice(1, 3), 16);
+      const g = parseInt(c.slice(3, 5), 16);
+      const b = parseInt(c.slice(5, 7), 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+    if (/^#[0-9a-fA-F]{3}$/.test(c)) {
+      const r = parseInt(c[1] + c[1], 16);
+      const g = parseInt(c[2] + c[2], 16);
+      const b = parseInt(c[3] + c[3], 16);
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+    const m = c.match(/^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)/);
+    if (m) {
+      return `rgba(${m[1]}, ${m[2]}, ${m[3]}, ${alpha})`;
+    }
+    return c || `rgba(0, 103, 192, ${alpha})`;
   }
 
   let cachedThemeKey = null;
@@ -27,18 +50,209 @@
     cachedThemeKey = key;
     cachedThemeColors = {
       text: cs.getPropertyValue('--text').trim() || '#161c26',
-      text2: cs.getPropertyValue('--text-2').trim() || '#5b6778',
-      text3: cs.getPropertyValue('--text-3').trim() || '#8794a7',
-      border: cs.getPropertyValue('--border').trim() || '#dde3ec',
+      text2: cs.getPropertyValue('--text-2').trim() || '#4b5565',
+      text3: cs.getPropertyValue('--text-3').trim() || '#586477',
+      border: cs.getPropertyValue('--border').trim() || '#d8e0ea',
       accent: cs.getPropertyValue('--accent').trim() || '#0067c0',
-      green: cs.getPropertyValue('--green').trim() || '#0f9d58',
-      red: cs.getPropertyValue('--red').trim() || '#d93025',
-      orange: cs.getPropertyValue('--orange').trim() || '#e37400',
-      purple: cs.getPropertyValue('--purple').trim() || '#7c4dff',
-      teal: cs.getPropertyValue('--teal').trim() || '#00897b',
+      green: cs.getPropertyValue('--green').trim() || '#0a7a44',
+      red: cs.getPropertyValue('--red').trim() || '#c5221f',
+      orange: cs.getPropertyValue('--orange').trim() || '#ad4e00',
+      purple: cs.getPropertyValue('--purple').trim() || '#6d3ee8',
+      teal: cs.getPropertyValue('--teal').trim() || '#007468',
       surface: cs.getPropertyValue('--surface').trim() || '#ffffff',
     };
     return cachedThemeColors;
+  }
+
+  function invalidateThemeCache() {
+    cachedThemeKey = null;
+    cachedThemeColors = null;
+  }
+
+  function observeChartResize(canvas, onResize) {
+    if (!canvas || typeof ResizeObserver === 'undefined') return;
+    if (canvas._resizeObserver) {
+      canvas._resizeObserver.disconnect();
+      canvas._resizeObserver = null;
+    }
+    let rafId = 0;
+    const ro = new ResizeObserver(() => {
+      canvas._cachedRect = null;
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (!canvas.isConnected) {
+          ro.disconnect();
+          return;
+        }
+        canvas._cachedRect = canvas.getBoundingClientRect();
+        onResize();
+      });
+    });
+    ro.observe(canvas.parentElement || canvas);
+    canvas._resizeObserver = ro;
+  }
+
+  // Unified pointer (mouse + touch + pen) and keyboard chart interaction with interrupted-gesture cleanup
+  function bindChartInteraction(canvas, focusBox, opts) {
+    if (!canvas) return;
+    let rafId = 0;
+    let activePointerId = null;
+    let dragged = false;
+
+    const scheduleDraw = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        if (!canvas.isConnected) return;
+        opts.onDraw();
+      });
+    };
+
+    const getRectLeft = () => {
+      const r = canvas._cachedRect || canvas.getBoundingClientRect();
+      canvas._cachedRect = r;
+      return r;
+    };
+
+    const clearPointerDrag = () => {
+      if (activePointerId !== null) {
+        try {
+          if (canvas.hasPointerCapture && canvas.hasPointerCapture(activePointerId)) {
+            canvas.releasePointerCapture(activePointerId);
+          }
+        } catch (_) {}
+        activePointerId = null;
+      }
+      dragged = false;
+    };
+
+    canvas.onpointerdown = (ev) => {
+      if (!canvas._hitTest) return;
+      if (activePointerId !== null && activePointerId !== ev.pointerId) return;
+      if (ev.pointerType === 'mouse' && ev.button !== 0) return;
+      canvas._cachedRect = canvas.getBoundingClientRect();
+      activePointerId = ev.pointerId;
+      dragged = false;
+      if (ev.pointerType !== 'mouse') {
+        try { canvas.setPointerCapture(ev.pointerId); } catch (_) {}
+        const idx = canvas._hitTest(ev.clientX);
+        if (idx >= 0) {
+          opts.setHover(idx);
+          scheduleDraw();
+        }
+      }
+    };
+
+    canvas.onpointermove = (ev) => {
+      if (!canvas._hitTest) return;
+      if (ev.pointerType === 'mouse') {
+        getRectLeft();
+        const nextIdx = canvas._hitTest(ev.clientX);
+        if (nextIdx === opts.getHover()) return;
+        opts.setHover(nextIdx);
+        scheduleDraw();
+        return;
+      }
+      if (activePointerId !== ev.pointerId) return;
+      dragged = true;
+      const nextIdx = canvas._hitTest(ev.clientX);
+      if (nextIdx === opts.getHover()) return;
+      opts.setHover(nextIdx);
+      scheduleDraw();
+    };
+
+    canvas.onpointerup = (ev) => {
+      if (!canvas._hitTest) return;
+      if (ev.pointerType === 'mouse') {
+        if (ev.button !== 0) return;
+        const idx = canvas._hitTest(ev.clientX);
+        if (idx >= 0) {
+          opts.setPinned(opts.getPinned() === idx ? null : idx);
+          scheduleDraw();
+        }
+        clearPointerDrag();
+        return;
+      }
+      if (activePointerId !== ev.pointerId) return;
+      const idx = canvas._hitTest(ev.clientX);
+      if (idx >= 0) {
+        if (dragged) {
+          opts.setPinned(idx);
+        } else {
+          opts.setPinned(opts.getPinned() === idx ? null : idx);
+        }
+      }
+      opts.setHover(null);
+      clearPointerDrag();
+      scheduleDraw();
+    };
+
+    canvas.onpointerleave = (ev) => {
+      if (ev.pointerType !== 'mouse') return;
+      if (opts.getHover() === null) return;
+      opts.setHover(null);
+      scheduleDraw();
+    };
+
+    canvas.onpointercancel = () => {
+      opts.setHover(null);
+      clearPointerDrag();
+      scheduleDraw();
+    };
+
+    canvas.onlostpointercapture = () => {
+      opts.setHover(null);
+      clearPointerDrag();
+      scheduleDraw();
+    };
+
+    if (canvas._blurCleanup) {
+      window.removeEventListener('blur', canvas._blurCleanup);
+    }
+    canvas._blurCleanup = () => {
+      if (activePointerId !== null) {
+        opts.setHover(null);
+        clearPointerDrag();
+        scheduleDraw();
+      }
+    };
+    window.addEventListener('blur', canvas._blurCleanup);
+
+    if (focusBox) {
+      focusBox.onkeydown = (ev) => {
+        const count = opts.getCount();
+        if (!count) return;
+        const cur = opts.getPinned() !== null ? opts.getPinned() : count - 1;
+        if (ev.key === 'ArrowLeft') {
+          ev.preventDefault();
+          opts.setHover(null);
+          opts.setPinned(Math.max(0, cur - 1));
+          opts.onDraw();
+        } else if (ev.key === 'ArrowRight') {
+          ev.preventDefault();
+          opts.setHover(null);
+          opts.setPinned(Math.min(count - 1, cur + 1));
+          opts.onDraw();
+        } else if (ev.key === 'Home') {
+          ev.preventDefault();
+          opts.setHover(null);
+          opts.setPinned(0);
+          opts.onDraw();
+        } else if (ev.key === 'End') {
+          ev.preventDefault();
+          opts.setHover(null);
+          opts.setPinned(count - 1);
+          opts.onDraw();
+        } else if (ev.key === 'Escape' && opts.getPinned() !== null) {
+          ev.preventDefault();
+          opts.setPinned(null);
+          opts.onDraw();
+        }
+      };
+    }
+
+    observeChartResize(canvas, () => opts.onDraw());
   }
 
   function fmtNum(v, digits = 2) {
@@ -89,11 +303,15 @@
     const plotW = w - padL - padR;
     const plotH = h - padT - padB;
 
+    canvas.setAttribute('role', 'img');
+    if (opts.ariaLabel) canvas.setAttribute('aria-label', opts.ariaLabel);
+
     if (!points.length || !win || !win.end || win.end <= win.start) {
       ctx.fillStyle = colors.text3;
       ctx.font = '13px "Segoe UI", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(opts.emptyText || '暂无分时数据 / No intraday data', w / 2, h / 2);
+      canvas._hitTest = null;
       return;
     }
 
@@ -161,8 +379,8 @@
         continue;
       }
       const grad = ctx.createLinearGradient(0, padT, 0, h - padB);
-      grad.addColorStop(0, lineColor + '33');
-      grad.addColorStop(1, lineColor + '03');
+      grad.addColorStop(0, withAlpha(lineColor, 0.2));
+      grad.addColorStop(1, withAlpha(lineColor, 0.01));
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.moveTo(xOf(ptTime(s[0])), h - padB);
@@ -237,7 +455,7 @@
     }
 
     canvas._hitTest = (clientX) => {
-      const rect = canvas.getBoundingClientRect();
+      const rect = canvas._cachedRect || canvas.getBoundingClientRect();
       const x = clientX - rect.left;
       const frac = Math.min(1, Math.max(0, (x - padL) / plotW));
       const targetTs = win.start + frac * (win.end - win.start);
@@ -258,11 +476,15 @@
     const plotW = w - padL - padR;
     const plotH = h - padT - padB;
 
+    canvas.setAttribute('role', 'img');
+    if (opts.ariaLabel) canvas.setAttribute('aria-label', opts.ariaLabel);
+
     if (!series || !series.length) {
       ctx.fillStyle = colors.text3;
       ctx.font = '13px "Segoe UI", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(opts.emptyText || '暂无收益曲线数据 / No return curve data yet', w / 2, h / 2);
+      canvas._hitTest = null;
       return;
     }
 
@@ -272,6 +494,7 @@
       ctx.font = '13px "Segoe UI", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(opts.emptyText || '所选区间估值待补 / Valuation pending', w / 2, h / 2);
+      canvas._hitTest = null;
       return;
     }
 
@@ -332,10 +555,9 @@
     });
 
     if (validIndices.length >= 2) {
-      // Soft gradient fill beneath continuous line
       const grad = ctx.createLinearGradient(0, padT, 0, h - padB);
-      grad.addColorStop(0, stroke + '2e');
-      grad.addColorStop(1, stroke + '03');
+      grad.addColorStop(0, withAlpha(stroke, 0.18));
+      grad.addColorStop(1, withAlpha(stroke, 0.01));
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.moveTo(xOf(validIndices[0]), h - padB);
@@ -421,7 +643,7 @@
     }
 
     canvas._hitTest = (clientX) => {
-      const rect = canvas.getBoundingClientRect();
+      const rect = canvas._cachedRect || canvas.getBoundingClientRect();
       const x = clientX - rect.left;
       if (series.length === 1) return 0;
       const frac = Math.min(1, Math.max(0, (x - padL) / plotW));
@@ -437,11 +659,15 @@
     const plotW = w - padL - padR;
     const plotH = h - padT - padB;
 
+    canvas.setAttribute('role', 'img');
+    if (opts.ariaLabel) canvas.setAttribute('aria-label', opts.ariaLabel);
+
     if (!points || !points.length) {
       ctx.fillStyle = colors.text3;
       ctx.font = '13px "Segoe UI", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(opts.emptyText || '暂无数据 / No data', w / 2, h / 2);
+      canvas._hitTest = null;
       return;
     }
 
@@ -461,6 +687,7 @@
         ctx.font = '13px "Segoe UI", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(opts.emptyText || '设置期初现金后显示走势 / Set opening cash to view trend', w / 2, h / 2);
+        canvas._hitTest = null;
         return;
       }
       minV = Math.min(...vals);
@@ -582,7 +809,7 @@
     }
 
     canvas._hitTest = (clientX) => {
-      const rect = canvas.getBoundingClientRect();
+      const rect = canvas._cachedRect || canvas.getBoundingClientRect();
       const x = clientX - rect.left;
       const idx = Math.floor((x - padL) / step);
       return Math.min(points.length - 1, Math.max(0, idx));
@@ -593,5 +820,8 @@
     renderIntradayChart,
     renderPortfolioCurve,
     renderBookkeepingChart,
+    observeChartResize,
+    bindChartInteraction,
+    invalidateThemeCache,
   };
 })();

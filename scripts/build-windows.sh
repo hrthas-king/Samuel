@@ -2,8 +2,8 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
-version="${1:-1.1.3}"
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.+_-][A-Za-z0-9]+)*$ ]] || { echo "Expected a version such as 1.1.3." >&2; exit 1; }
+version="${1:-1.1.4}"
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.+_-][A-Za-z0-9]+)*$ ]] || { echo "Expected a version such as 1.1.4." >&2; exit 1; }
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT

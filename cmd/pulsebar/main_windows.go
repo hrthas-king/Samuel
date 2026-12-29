@@ -29,7 +29,7 @@ import (
 	"github.com/hrthas-king/Samuel/internal/workbench"
 )
 
-var version = "1.1.3"
+var version = "1.1.4"
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "sentinel" {

@@ -185,7 +185,7 @@ type Server struct {
 
 func New(parent context.Context, cfg config.Config, cb Callbacks) (*Server, error) {
 	if cb.Version == "" {
-		cb.Version = "1.1.3"
+		cb.Version = "1.1.4"
 	}
 	var raw [32]byte
 	if _, err := rand.Read(raw[:]); err != nil {

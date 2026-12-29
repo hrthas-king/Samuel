@@ -2,9 +2,9 @@
 
 <img src="assets/icon.png" alt="Samuel Finance 应用图标" width="160">
 
-**面向个人投资者与日常理财者的 Windows 全栈本地财务终端——集实时跨市场行情、网络出口感知、独立人民币生活记账与预算、多账户高精度持仓账本（含时间加权收益曲线与场外基金 24×5 基准跟踪）、美股宏观情绪择时及 AI 持仓研判于一体（v1.1.3）。**
+**面向个人投资者与日常理财者的 Windows 全栈本地财务终端——集实时跨市场行情、网络出口感知、独立人民币生活记账与预算、多账户高精度持仓账本（含时间加权收益曲线与场外基金 24×5 基准跟踪）、美股宏观情绪择时及 AI 持仓研判于一体（v1.1.4）。**
 
-[![Release](https://img.shields.io/badge/Release-v1.1.3-0067C0)](https://github.com/hrthas-king/samuel-finance_win/releases/latest)
+[![Release](https://img.shields.io/badge/Release-v1.1.4-0067C0)](https://github.com/hrthas-king/samuel-finance_win/releases/latest)
 [![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011%20(amd64%20%2F%20arm64)-0078D4)](https://github.com/hrthas-king/samuel-finance_win/releases/latest)
 ![Go](https://img.shields.io/badge/Go-1.24%2B-00ADD8)
 ![License](https://img.shields.io/badge/license-MIT-blue)
@@ -13,6 +13,11 @@
 > **关于版本分离**
 >
 > 本仓库为 **Samuel Finance Windows 独立版**，与 macOS 版（[Samuel_MacOs](https://github.com/hrthas-king/Samuel_MacOs)）独立维护，账本数据格式 100% 互通。
+>
+> **v1.1.4 Windows 专项升级**：
+> - **工作台 UI / 对比度 / 深色模式与视觉一致性打磨**：校准浅/深色全量文本与状态色至 WCAG AA ≥ 4.5:1；补齐 `color-scheme: light/dark` 与系统主题变更实时监听，消除深色模式下原生滚动条/下拉框/日期控件发白；将工作台 Emoji 图标统一替换为与 Win32 Fluent 菜单一致的内联单色 SVG，优化 Toast 样式。
+> - **无障碍、分屏响应式与图表交互升级**：补齐弹窗焦点进入/锁定/还原、统一 `:focus-visible`、原生按钮化可点击卡片与 `<label for>` 语义关联，用统一主题弹窗替换浏览器原生 `confirm()`/`prompt()`；新增 `≤900px` / `≤720px` 窄屏与分屏侧边栏折叠布局；全部 4 类 Canvas 图表接入 `ResizeObserver` 自动重绘、Pointer Events 触屏/拖动巡检与 `←/→` 键盘查数；持仓搜索改为局部防抖更新、CLI 1.2s 轮询改为就地刷新日志。
+> - **AI / 宏观研判可靠性增强**：收紧 `us_market_sentinel` 与 `agy` CLI `stream-json` 执行链路，避免异常时静默降级。
 >
 > **v1.1.3 Windows 专项优化**：
 > - **消除滑动鼠标与实时刷新闪屏**：Win32 Fluent 菜单与输入面板全面升级为离屏双缓冲（`dibSurface` + `BitBlt`）；桌面工作台改为增量就地更新 + `requestAnimationFrame` 节流与命中去重，彻底消除悬停/滚动闪屏。
@@ -256,11 +261,11 @@
 ### Windows 10 / 11（amd64 & arm64）
 
 1. 下载安装包：
-   - 常规 x64 电脑：`Samuel-Finance-1.1.3-windows-amd64.zip`
-   - Windows ARM 设备（如 Surface Pro X / 骁龙本）：`Samuel-Finance-1.1.3-windows-arm64.zip`
+   - 常规 x64 电脑：`Samuel-Finance-1.1.4-windows-amd64.zip`
+   - Windows ARM 设备（如 Surface Pro X / 骁龙本）：`Samuel-Finance-1.1.4-windows-arm64.zip`
 2. 校验完整性（可选，在 PowerShell 执行）：
    ```powershell
-   Get-FileHash .\Samuel-Finance-1.1.3-windows-amd64.zip -Algorithm SHA256
+   Get-FileHash .\Samuel-Finance-1.1.4-windows-amd64.zip -Algorithm SHA256
    ```
 3. 如正在运行旧版 Samuel / PulseBar，先右键托盘退出。解压后直接双击运行 **`Samuel Finance.exe`**（纯单文件、无需安装 Go 或任何外部运行时）。
 4. 使用方式：
@@ -330,7 +335,7 @@ cd samuel-finance_win
 .\scripts\verify.ps1
 
 # 打包 Windows amd64 + arm64 发布压缩包（输出至 dist/）
-.\scripts\package.ps1 -Version 1.1.3
+.\scripts\package.ps1 -Version 1.1.4
 ```
 
 ### 源码结构导航

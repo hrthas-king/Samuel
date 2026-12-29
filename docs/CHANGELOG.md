@@ -1,5 +1,18 @@
 # 更新记录 (Changelog)
 
+## Samuel Finance Windows 1.1.4
+
+- **工作台视觉、对比度与深色模式全面升级**：校准浅/深色全量文本、徽章、横幅与图表坐标色至 WCAG AA ≥ 4.5:1；补充 `color-scheme: light/dark` 与系统深浅色切换实时监听，修复深色模式下原生滚动条/下拉框/日期控件发白与 Canvas 不同步；将工作台 Emoji 图标统一替换为与 Win32 原生 Fluent 菜单对齐的单色内联 SVG，并移除 Logo 蓝光晕与 Toast 左侧粗边条。
+- **无障碍、键盘与分屏体验加固**：为全部模态框加入焦点进入、Tab 焦点锁定、关闭还原与 `aria-labelledby`；封装主题一致的 `confirmModal` / `promptModal` 替换全部浏览器原生 `confirm()` / `prompt()`；补齐 `:focus-visible`、表单 `<label for>`、图标 `aria-label`、`aria-live`、`<html lang>` 同步与 `prefers-reduced-motion`；新增 `≤900px` / `≤720px` 窄屏与分屏侧边栏折叠布局，`.btn-xs` 满足 26px 触控尺寸与间距。
+- **图表与性能细节优化**：全部 4 类 Canvas 图表接入 `ResizeObserver` 窗口缩放自动重绘、Pointer Events 触控/笔拖动巡检及 `←/→/Home/End/Esc` 键盘查数；持仓搜索改为 `180ms` 防抖局部更新表格，AI 总结与宏观研判 1.2s 轮询改为就地刷新 `.cli-log`。
+- **宏观与持仓 AI CLI 执行加固**：禁止预期外的 LLM 静默降级，并加固 `agy` CLI `stream-json` 解析与错误处理。
+
+## Samuel Finance Windows 1.1.3
+
+- **彻底消除滑动鼠标与实时刷新闪屏**：Win32 Fluent 菜单与输入面板升级为离屏双缓冲渲染；桌面工作台改为增量就地更新与 `requestAnimationFrame` 帧合并。
+- **统一联网北京时间与内嵌时区库**：内嵌 `time/tzdata` 修复 `unknown time zone Asia/Shanghai` 报警，新增 `internal/bjtime` 自动校准北京时间。
+- **工作台原生 Samuel 图标对齐**：内嵌 `/favicon.ico`、`/icon.png` 并通过 Win32 `WM_SETICON` 同步窗口图标。
+
 ## Samuel Finance 1.1.2
 
 - 正式推出 **Windows 完整版（amd64 / arm64）**：单文件 `Samuel Finance.exe` 保留原生 Win32 透明任务栏悬浮条、系统托盘与 Fluent 菜单（新增主题外观切换与工作台入口），并内置本地安全回环桌面工作台与 `sentinel` 命令行支持，与 macOS 1.1.2 实现持仓、收益曲线、AI 总结（含 Windows Terminal / PowerShell 实时进度与隐私阶段模式）、记账与投资转入联动、美股宏观择时及原生 Excel 导出的 100% 功能对齐。
